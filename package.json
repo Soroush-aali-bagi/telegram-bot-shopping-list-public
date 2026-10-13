@@ -1,0 +1,8 @@
+{
+  "name": "telegram-shopping-list",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare tooling for the Python Telegram shopping bot",
+  "engines": {"node": ">=22"},
+  "devDependencies": {"wrangler": "^4.0.0"}
+}
