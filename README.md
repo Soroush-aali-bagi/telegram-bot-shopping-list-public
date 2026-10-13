@@ -1,0 +1,82 @@
+# Telegram shopping list
+
+A Python Telegram bot hosted on **Cloudflare Workers Free + D1 Free**. Send items as you remember them, open your list at the store, and tap each item when you buy it.
+
+**Live bot:** [@list_kharid_bot](https://t.me/list_kharid_bot). Open it and press **Start**.
+
+## Use it
+
+- Send `milk` to add one item.
+- Send `milk, eggs, bread`, or put each item on a new line, to add several.
+- Send `/list` or tap **Show my list** to see everything, ten items per page.
+- Tap **✓ milk** to mark milk bought and remove it from the active list.
+- Tap **Undo last removal** to restore an accidental removal.
+- Send `/help` for instructions. `/add milk` also works.
+
+Each private Telegram conversation has its own list. Group chats are rejected. Quantities are plain text (`2 cartons of milk`). Commas and newlines separate items. You can add up to 20 items per message, with 160 characters per item. Repeat names are allowed.
+
+## Activate your bot
+
+The bot has been deployed and activated. The following steps apply when redeploying or setting up another bot. A Telegram token and Cloudflare account access are required. No paid hosting plan or custom domain is required.
+
+1. Open [@BotFather](https://t.me/BotFather) in Telegram. Send `/newbot`, choose a display name and an available username ending in `bot`, and copy its token.
+2. Create or sign in to a [free Cloudflare account](https://dash.cloudflare.com/). Stay on Workers Free.
+3. In this project folder, run:
+
+   ```powershell
+   python scripts/deploy.py
+   ```
+
+Save `TELEGRAM_BOT_TOKEN=your-botfather-token` in `.env` first (the legacy `telegram_token` key also works). The script loads it with python-dotenv automatically; environment variables take precedence. It opens Cloudflare login only if required, creates or reuses D1, applies migrations, deploys the Python Worker, uploads secrets, checks health, configures Telegram's command menu, and registers the authenticated webhook. It prints your bot's `t.me` link. Open that link and press **Start**. A hidden token prompt is used only when no token is configured.
+
+The local development tools have been installed in this workspace. On another machine, install Python 3.12+, Node.js 22+, and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.12.3+, then run `npm ci` and `uv sync --locked` first. Cloudflare's tooling also installs a Python interpreter matching its runtime.
+
+On a fresh clone, copy `.env.example` to `.env` and enter your own values. The deployment script creates local `wrangler.jsonc` from the committed `wrangler.example.jsonc` template, then saves your Worker and database settings there. `.env`, local deployment configuration, databases, caches, and generated dependencies are ignored by Git.
+
+For automated deployment, supply `TELEGRAM_BOT_TOKEN`, `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` as environment secrets, then run the same script. The Cloudflare token needs Workers Scripts Edit, D1 Edit, and account read access for Wrangler. Interactive OAuth login avoids manually creating an API token. Multiple Cloudflare accounts require selecting one via `CLOUDFLARE_ACCOUNT_ID`.
+
+Optional: set `ALLOWED_USER_IDS` to your numeric Telegram user ID, or a comma-separated list, before running the script to restrict use. By default anyone who finds the bot can maintain their own isolated list.
+
+Tokens are sent to Telegram and stored in Cloudflare's encrypted Worker secrets. Your local `.env` is ignored by Git. Tokens are never put in command arguments, source files, or `.deployment.json`; failure diagnostics redact secrets. The hosted Worker reads Cloudflare secrets, since local `.env` files are not deployed. A generated webhook secret authenticates requests from Telegram. The deploy script can be rerun; it preserves your database and rotates the webhook secret unless `WEBHOOK_SECRET` is supplied. A rerun may briefly cause webhook retries during rotation.
+
+## Develop and test
+
+```powershell
+# On a fresh clone, create local configuration before using Wrangler directly:
+# Copy-Item wrangler.example.jsonc wrangler.jsonc
+uv run python -m unittest discover -s tests -v
+uv run pywrangler deploy --dry-run
+uv run pywrangler d1 migrations apply DB --local
+# Copy .dev.vars.example to .dev.vars and fill in development secrets.
+uv run pywrangler dev
+```
+
+On this workspace's older global uv installation, use the project-local tool:
+
+```powershell
+$env:PATH = "$PWD\.cache\uv-cli\bin;$env:PATH"
+$env:UV_CACHE_DIR = "$PWD\.cache\uv"
+$env:npm_config_cache = "$PWD\.cache\npm"
+```
+
+`GET /healthz` verifies database schema access and that bot secrets are configured. `POST /webhook` requires the `X-Telegram-Bot-Api-Secret-Token` header. A separate local integration fixture intercepts Telegram calls; see `tests/integration/README.md`.
+
+## Reliability and storage
+
+- Bound SQL parameters and indexed per-chat queries protect list isolation and reduce D1 reads.
+- Telegram retries temporary failures. An update is acknowledged after processing and Telegram responses complete.
+- Item creation uses `(chat_id, update_id, source_index)` uniqueness, so a retried add cannot duplicate items. Removal and undo are idempotent, rather than toggle operations.
+- Successfully delivered update IDs are retained for seven days. The webhook is registered with one delivery connection to reduce overlapping updates.
+- Exactly-once Telegram replies are not guaranteed: a crash after sending a reply but before saving its receipt can repeat the reply. The item mutation remains safe.
+- Bought items are hidden immediately, retained for undo for up to seven days, then purged by a daily cron. Active items do not expire. Undo buttons in older list messages work until cleanup.
+- Old list messages can become stale; use Refresh or `/list`. Deleted list messages are replaced when possible.
+- Database content consists of Telegram chat IDs, item text, timestamps, and delivery receipts. Incoming payloads and tokens are not logged.
+- D1 Time Travel provides seven days of recovery on the free plan; see [Cloudflare recovery docs](https://developers.cloudflare.com/d1/reference/time-travel/). Export before intentional schema changes with `uv run pywrangler d1 export DB --remote --output shopping-backup.sql`; treat exports as private data.
+
+For webhook problems, check `getWebhookInfo` using your token through a private tool, and inspect `uv run pywrangler tail`. A 503 health response usually means migrations or secrets are missing. A 403 webhook response means the secret is wrong. Free quota exhaustion causes temporary failures until the quota resets.
+
+If Cloudflare deployment reports error **10034**, verify the email on your Cloudflare account: open **My Profile**, select **Send verification email**, and follow the link in the new email. Then rerun `python scripts/deploy.py`; your `.env` token and database are reused. See [Cloudflare's verification instructions](https://developers.cloudflare.com/fundamentals/user-profiles/verify-email-address/).
+
+See [hosting research and implementation plan](docs/PLAN.md) for the architectural decision and official sources.
+
+See [verification results](docs/VERIFICATION.md) for the checks performed and the remaining live deployment requirements.
