@@ -117,7 +117,7 @@ class ListBot:
         if not current:
             return await self.onboarding(chat_id)
         items, total, page, pages = await self.store.page(chat_id, page)
-        text = [f"🛒 Shopping list: {current['name']} · {total} item{'s' if total != 1 else ''}"]
+        text = [f"🛒 Shopping list: \"{current['name']}\" · {total} item{'s' if total != 1 else ''}"]
         if notice:
             text += ['', notice]
         members = await self.store.members(chat_id, current['id'])

@@ -57,7 +57,7 @@ Name prompts require an explicit reply or command argument, expire after 15 minu
 >
 > New items you send will go to this list.
 
-Ordinary text and `/add` target this person's active list at the time the operation is committed. Add confirmations, list views, and purchase/Undo replies identify the affected list. Feedback remains a separate feature.
+Ordinary text and `/add` target this person's active list at the time the operation is committed. Add confirmations, list views, and purchase/Undo replies identify the affected list. The **Show my list** / `/list` heading surrounds the list name with double quotation marks, for example `🛒 Shopping list: "Home Shopping List" · 3 items`. Feedback remains a separate feature.
 
 **FR-06 — Persistent indicator.** Maintain one bot-owned status message:
 
