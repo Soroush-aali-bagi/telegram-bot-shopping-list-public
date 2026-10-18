@@ -51,13 +51,14 @@ def main():
     config["d1_databases"][0]["database_name"] = "shopping-list-integration"
     config["d1_databases"][0]["migrations_dir"] = str(ROOT / "migrations")
     config["vars"] = {"TELEGRAM_BOT_TOKEN": "123:local-test-token", "WEBHOOK_SECRET": SECRET,
-                      "ALLOWED_USER_IDS": ""}
+                      "ALLOWED_USER_IDS": "", "FEEDBACK_ADMIN_CHAT_ID": "999"}
     (STAGE / "wrangler.jsonc").write_text(json.dumps(config), encoding="utf-8")
-    environment = dict(os.environ, WRANGLER_SEND_METRICS="false", CI="true")
+    environment = dict(os.environ, WRANGLER_SEND_METRICS="false", CI="true",
+                       WRANGLER_LOG_PATH=str(STAGE / "wrangler-logs"))
     command = ["node", str(ROOT / "node_modules" / "wrangler" / "bin" / "wrangler.js")]
     # Reset only the disposable fixture database via SQL; never touch the production database.
-    sql = "DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS delivered_updates;\n"
-    sql += (ROOT / "migrations" / "0001_initial.sql").read_text()
+    sql = "DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS delivered_updates; DROP TABLE IF EXISTS feedback;\n"
+    sql += "\n".join(path.read_text() for path in sorted((ROOT / "migrations").glob("*.sql")))
     (STAGE / "schema.sql").write_text(sql, encoding="utf-8")
     subprocess.run([*command, "d1", "execute", "DB", "--local", "--file", "schema.sql"],
                    cwd=STAGE, env=environment, check=True)
@@ -91,10 +92,43 @@ def main():
             assert "0 items" in calls[6]["payload"]["text"]
             assert http("/webhook", message(1, "milk, eggs"))[0] == 200
             assert len(json.loads(http("/__test/calls")[1])) == len(calls)
+            assert http("/webhook", message(6, "/feedback"))[0] == 200
+            prompt = json.loads(http("/__test/calls")[1])[-1]["payload"]
+            assert prompt["reply_markup"]["force_reply"] is True
+            response = message(7, "Add categories, please!\nGreat bot.")
+            response["message"]["reply_to_message"] = {
+                "message_id": 100, "text": prompt["text"], "date": int(time.time()),
+                "from": {"id": 123, "is_bot": True}, "chat": {"id": 123, "type": "private"},
+            }
+            assert http("/webhook", response)[0] == 200
+            feedback_calls = json.loads(http("/__test/calls")[1])
+            assert "Thanks!" in feedback_calls[-1]["payload"]["text"]
+            assert feedback_calls[-2]["payload"]["chat_id"] == 999
+            assert "Add categories, please!" in feedback_calls[-2]["payload"]["text"]
+            assert "31" not in prompt["text"]
+            for i in range(8, 12):
+                assert http("/webhook", message(i, "/feedback suggestion"))[0] == 200
+            assert http("/webhook", message(12, "/feedback sixth"))[0] == 200
+            assert "last 24 hours" in json.loads(http("/__test/calls")[1])[-1]["payload"]["text"]
+            assert http("/webhook", message(13, "/feedback another user", user=456))[0] == 200
+            assert "Thanks!" in json.loads(http("/__test/calls")[1])[-1]["payload"]["text"]
+            count = len(json.loads(http("/__test/calls")[1]))
+            assert http("/webhook", response)[0] == 200
+            assert len(json.loads(http("/__test/calls")[1])) == count
+            assert http("/webhook", message(14, "/list"))[0] == 200
+            text = json.loads(http("/__test/calls")[1])[-1]["payload"]["text"]
+            assert "2 items" in text and "suggestion" not in text
+            assert http("/__test/fail-alert")[0] == 200
+            assert http("/webhook", message(15, "/feedback retry this alert", user=456))[0] == 200
+            assert "Thanks!" in json.loads(http("/__test/calls")[1])[-1]["payload"]["text"]
+            assert http("/__test/retry-ready")[0] == 200
+            assert http("/cdn-cgi/local/scheduled?cron=%2A%2F5%20%2A%20%2A%20%2A%20%2A")[0] == 200
+            alert = json.loads(http("/__test/calls")[1])[-1]["payload"]
+            assert alert["chat_id"] == 999 and "retry this alert" in alert["text"]
             status, body = http("/cdn-cgi/local/scheduled")
             assert status == 200, (status, body)
             print("PASS: actual Python Worker + D1 + Telegram HTTP adapter (mocked outbound only).")
-            print("Verified health, secret checks, validation, add/list/remove/undo, private lists, retries and cron.")
+            print("Verified health, authentication, shopping, feedback prompt/reply, limits, isolation, retries and cron.")
         finally:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/PID", str(server.pid), "/T", "/F"],

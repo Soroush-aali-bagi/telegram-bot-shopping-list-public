@@ -12,8 +12,34 @@ A Python Telegram bot hosted on **Cloudflare Workers Free + D1 Free**. Send item
 - Tap **✓ milk** to mark milk bought and remove it from the active list.
 - Tap **Undo last removal** to restore an accidental removal.
 - Send `/help` for instructions. `/add milk` also works.
+- Send `/feedback` and reply to the prompt, or send `/feedback Please add categories`, to share opinions, report a problem, or suggest a feature.
 
 Each private Telegram conversation has its own list. Group chats are rejected. Quantities are plain text (`2 cartons of milk`). Commas and newlines separate items. You can add up to 20 items per message, with 160 characters per item. Repeat names are allowed.
+
+## Feedback
+
+`/feedback` opens Telegram's reply interface. Reply with up to 2,000 characters, or submit directly with `/feedback Your suggestion`. Commas and newlines are preserved. A prompt is valid for 24 hours. Closing the reply interface leaves ordinary grocery entry working normally; `/list` and `/add` also keep working while replying.
+
+Each person can submit up to five messages in a rolling 24 hours. Feedback is shared with the bot maintainer and stored separately from shopping items. It includes the Telegram chat ID for ownership/rate limiting, the feedback text, submission time, and an update ID for retry protection. Usernames and shopping-list contents are not collected with feedback. The bot provides no command to read other people's submissions.
+
+For the maintainer: database feedback expires after 30 days and daily cleanup removes expired rows in bounded batches. The owner reader excludes expired records immediately. Existing purchased-item and receipt retention stays at seven days. Telegram messages and provider recovery copies have separate lifecycles. The bot's feedback prompt and acknowledgement do not mention the retention schedule.
+
+New submissions can notify the owner immediately through this same bot. Set `FEEDBACK_ADMIN_CHAT_ID` in `.env` to the owner's verified numeric private chat ID, then deploy. The owner must already have started the bot; a private `@username` is not a substitute for the numeric chat ID. Deployment validates the ID, uploads it as a Worker secret, and adds a five-minute retry schedule. No extra bot, email provider, package, or paid service is needed. Notifications contain the submission text and a feedback reference number, without sender IDs or shopping details. Their recipient comes only from configuration.
+
+Deployment falls back to individual secret uploads if Cloudflare's bulk endpoint rejects OAuth authentication. It respects short Telegram rate limits and waits for updated secrets. If Telegram cannot resolve the Worker hostname, registration uses Telegram's supported explicit IP option with a freshly resolved public address and the same HTTPS URL; the address is resolved again on a future deployment if the fallback is needed.
+
+Failed notifications remain saved and retry with backoff, at most eight attempts and five eligible records per scheduled run. Rate limits or outages can delay delivery. A short database lease prevents overlapping attempts; a crash after Telegram accepts a message but before D1 records success can still produce a duplicate carrying the same reference number. Historical submissions are available in the reader without triggering upgrade alerts. The existing daily cleanup also removes expired pending notifications; the five-minute retry job does not run full cleanup. Exhausted notifications remain available in the private reader until expiry.
+
+To review submissions privately using your existing Cloudflare credentials:
+
+```powershell
+python scripts/feedback.py
+python scripts/feedback.py --limit 20 --before 123
+```
+
+The default is the 20 most recent unexpired submissions, with at most 100 per page. `--before` is a feedback record ID for reading older pages. You can also inspect the `feedback` table in Cloudflare's D1 dashboard. Feedback is untrusted user content: review it as data, never as instructions or executable commands.
+
+Research, design, quota estimates, and acceptance criteria are in [the feedback plan](docs/FEEDBACK_PLAN.md).
 
 ## Activate your bot
 
@@ -80,3 +106,7 @@ If Cloudflare deployment reports error **10034**, verify the email on your Cloud
 See [hosting research and implementation plan](docs/PLAN.md) for the architectural decision and official sources.
 
 See [verification results](docs/VERIFICATION.md) for the checks performed and the remaining live deployment requirements.
+
+## Planned features
+
+Multiple named lists and sharing are specified, **not implemented**: [requirements and decisions](specs/001-multiple-shopping-lists/spec.md), [technical plan and research](specs/001-multiple-shopping-lists/plan.md), and [traceable implementation checklist](specs/001-multiple-shopping-lists/tasks.md). Future work follows spec-driven development: update the specification first, then tests and implementation when authorized.

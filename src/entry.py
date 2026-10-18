@@ -99,7 +99,9 @@ class Default(WorkerEntrypoint):
             return Response("Invalid update", status=400)
         try:
             await Bot(Store(D1(self.env.DB)), Telegram(token),
-                      getattr(self.env, "ALLOWED_USER_IDS", "")).handle(update)
+                      getattr(self.env, "ALLOWED_USER_IDS", ""),
+                      bot_user_id=int(token.split(":", 1)[0]),
+                      feedback_admin_chat_id=getattr(self.env, "FEEDBACK_ADMIN_CHAT_ID", "")).handle(update)
         except Exception as error:
             # Never log payloads, tokens, or exception messages containing HTTP URLs.
             print(f"Webhook processing failed: {type(error).__name__}")
@@ -107,4 +109,9 @@ class Default(WorkerEntrypoint):
         return Response("OK")
 
     async def scheduled(self, controller, env, ctx):
-        await Store(D1(self.env.DB)).cleanup()
+        store = Store(D1(self.env.DB))
+        if getattr(controller, "cron", "") != "*/5 * * * *":
+            await store.cleanup()
+        token = getattr(self.env, "TELEGRAM_BOT_TOKEN", "")
+        await Bot(store, Telegram(token), feedback_admin_chat_id=getattr(
+            self.env, "FEEDBACK_ADMIN_CHAT_ID", "")).retry_feedback_notifications()

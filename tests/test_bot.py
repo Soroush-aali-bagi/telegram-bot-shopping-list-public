@@ -14,7 +14,8 @@ class SQLite:
     def __init__(self):
         self.connection = sqlite3.connect(":memory:")
         self.connection.row_factory = sqlite3.Row
-        self.connection.executescript(SCHEMA.read_text())
+        for migration in sorted(SCHEMA.parent.glob("*.sql")):
+            self.connection.executescript(migration.read_text())
 
     async def query(self, sql, *params):
         cursor = self.connection.execute(sql, params)
@@ -38,6 +39,7 @@ class FakeTelegram:
             self.fail_next = False
             raise RuntimeError("Simulated Telegram outage")
         self.calls.append((method, payload))
+        return {"message_id": 100}
 
 
 def message(update_id, text, user=123, chat_type="private"):

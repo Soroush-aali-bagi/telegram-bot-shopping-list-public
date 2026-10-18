@@ -96,6 +96,41 @@ class DeploymentTests(unittest.TestCase):
                 deploy.load_environment()
                 self.assertEqual(os.environ["TELEGRAM_BOT_TOKEN"], "environment-test-token")
 
+    def test_owner_recipient_is_a_secret_and_enables_bounded_retry_schedule(self):
+        config = json.loads(deploy.TEMPLATE.read_text())
+        config["account_id"] = "a" * 32
+        config["d1_databases"][0]["database_id"] = "22222222-2222-2222-2222-222222222222"
+        commands = []
+
+        def wrangler(*args, **kwargs):
+            commands.append((args, kwargs))
+            output = "https://bot.example.workers.dev" if args == ("deploy",) else ""
+            return subprocess.CompletedProcess([], 0, output)
+
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test-token", "FEEDBACK_ADMIN_CHAT_ID": "999",
+                                      "PATH": os.environ.get("PATH", "")}, clear=True), \
+             patch.object(deploy, "load_environment"), patch.object(deploy, "load_config", return_value=config), \
+             patch.object(deploy, "save_config") as saved, patch.object(deploy, "STATE", MagicMock()), \
+             patch.object(deploy, "wrangler", side_effect=wrangler), \
+             patch.object(deploy, "telegram", return_value={"username": "test_bot", "id": 12345}), \
+             patch.object(deploy, "activate"), patch.object(deploy.shutil, "which", return_value="tool"), \
+             patch("builtins.print"):
+            deploy.main()
+        uploaded = next(kwargs for args, kwargs in commands if args == ("secret", "bulk"))
+        self.assertEqual(json.loads(uploaded["input_text"])["FEEDBACK_ADMIN_CHAT_ID"], "999")
+        self.assertIn("*/5 * * * *", saved.call_args[0][0]["triggers"]["crons"])
+        self.assertIn("17 3 * * *", saved.call_args[0][0]["triggers"]["crons"])
+        self.assertNotIn("FEEDBACK_ADMIN_CHAT_ID", saved.call_args[0][0]["vars"])
+
+    def test_invalid_notification_recipient_stops_before_external_calls(self):
+        for value in ("@username", "-123", "0", "123abc", str(2**52)):
+            with self.subTest(value=value), patch.dict(os.environ, {"FEEDBACK_ADMIN_CHAT_ID": value}), \
+                 patch.object(deploy, "load_environment"), patch.object(deploy.shutil, "which", return_value="tool"), \
+                 patch.object(deploy, "telegram") as telegram:
+                with self.assertRaisesRegex(RuntimeError, "positive numeric"):
+                    deploy.main()
+                telegram.assert_not_called()
+
     def test_secret_upload_failure_displays_redacted_diagnostics(self):
         result = subprocess.CompletedProcess([], 1, "Upload failed: private-test-value other-secret")
         with patch.object(deploy.subprocess, "run", return_value=result), \
@@ -104,6 +139,15 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 deploy.wrangler("secret", "bulk", input_text='{"WEBHOOK_SECRET":"other-secret"}', capture=True)
         self.assertEqual(output.call_args[0][0], "Upload failed: [REDACTED] [REDACTED]")
+
+    def test_bulk_auth_failure_uses_single_secret_uploads_without_command_values(self):
+        results = [subprocess.CompletedProcess([], 1, "Authentication error [code: 10000]"),
+                   subprocess.CompletedProcess([], 0, ""), subprocess.CompletedProcess([], 0, "")]
+        with patch.object(deploy, "wrangler", side_effect=results) as run, patch("builtins.print"):
+            deploy.upload_secrets({"WEBHOOK_SECRET": "private-test-value", "FEEDBACK_ADMIN_CHAT_ID": "999"})
+        self.assertEqual(run.call_args_list[1].args, ("secret", "put", "WEBHOOK_SECRET"))
+        self.assertEqual(run.call_args_list[1].kwargs["input_text"], "private-test-value")
+        self.assertEqual(run.call_args_list[2].args, ("secret", "put", "FEEDBACK_ADMIN_CHAT_ID"))
 
     def test_unverified_cloudflare_email_has_actionable_error(self):
         result = subprocess.CompletedProcess([], 1, "Verify your email [code: 10034]")
@@ -125,6 +169,41 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as caught:
                 deploy.telegram("private-test-value", "getMe")
         self.assertNotIn("private-test-value", str(caught.exception))
+
+    def test_telegram_setup_respects_a_short_rate_limit(self):
+        import io
+        error = deploy.HTTPError("https://api.telegram.org/bottest/setWebhook", 429, "rate limit", {},
+                                 io.BytesIO(b'{"parameters":{"retry_after":1}}'))
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"ok":true,"result":true}'
+        with patch.object(deploy, "urlopen", side_effect=[error, response]) as call, \
+             patch.object(deploy.time, "sleep") as sleep:
+            self.assertTrue(deploy.telegram("private-test-value", "setWebhook"))
+        sleep.assert_called_once_with(1)
+        self.assertEqual(call.call_count, 2)
+
+    def test_activation_falls_back_to_current_public_ip_only_on_telegram_dns_failure(self):
+        url = "https://bot.example.workers.dev"
+        response = MagicMock()
+        response.__enter__.return_value.read.side_effect = [b'{"ok":true}', b'OK']
+        attempts = []
+
+        def telegram(token, method, payload=None):
+            if method == "setWebhook":
+                attempts.append(payload)
+                if "ip_address" not in payload:
+                    raise deploy.TelegramDNSFailure()
+            return {"url": url + "/webhook"}
+
+        with patch.object(deploy, "urlopen", return_value=response), \
+             patch.object(deploy, "telegram", side_effect=telegram), \
+             patch.object(deploy.socket, "getaddrinfo", return_value=[(None, None, None, None, ("104.21.6.152", 443))]), \
+             patch("builtins.print"):
+            deploy.activate("test-token", url, "secret")
+        self.assertEqual(len(attempts), 2)
+        self.assertNotIn("ip_address", attempts[0])
+        self.assertEqual(attempts[1]["ip_address"], "104.21.6.152")
+        self.assertEqual(attempts[1]["max_connections"], 1)
 
 
 if __name__ == "__main__":

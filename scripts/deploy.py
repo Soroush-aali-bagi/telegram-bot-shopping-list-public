@@ -2,16 +2,19 @@
 
 import getpass
 import json
+import ipaddress
 import os
 from pathlib import Path
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "wrangler.jsonc"
@@ -20,8 +23,15 @@ STATE = ROOT / ".deployment.json"
 USER_AGENT = "telegram-shopping-list-deployer/1.0"
 
 
+class TelegramDNSFailure(RuntimeError):
+    pass
+
+
 def load_environment():
-    from dotenv import load_dotenv
+    # Import dynamically so editors that do not use the project's uv environment
+    # do not report a false unresolved-import diagnostic.
+    from importlib import import_module
+    load_dotenv = import_module("dotenv").load_dotenv
     load_dotenv(ROOT / ".env", override=False, encoding="utf-8-sig")
     # Accept the user's existing key as well as the standard deployment name.
     token = os.environ.get("telegram_token") or os.environ.get("TELEGRAM_TOKEN")
@@ -68,15 +78,50 @@ def telegram(token, method, payload=None):
     request = Request(f"https://api.telegram.org/bot{token}/{method}",
                       data=json.dumps(payload or {}).encode(),
                       headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
-    try:
-        with urlopen(request, timeout=30) as response:
-            body = json.load(response)
-    except (HTTPError, URLError, TimeoutError):
-        # urllib's exception text can include the token-bearing URL.
-        raise RuntimeError(f"Telegram {method} failed; check your bot token and connection.") from None
+    for attempt in range(3):
+        try:
+            with urlopen(request, timeout=30) as response:
+                body = json.load(response)
+            break
+        except HTTPError as error:
+            if error.code == 429 and attempt < 2:
+                try:
+                    delay = int(json.load(error).get("parameters", {}).get("retry_after", 1))
+                except (ValueError, TypeError):
+                    delay = 1
+                if 0 < delay <= 30:
+                    time.sleep(delay)
+                    continue
+            if method == "setWebhook" and error.code == 400:
+                try:
+                    description = json.load(error).get("description", "").lower()
+                except (ValueError, TypeError):
+                    description = ""
+                if "failed to resolve host" in description:
+                    raise TelegramDNSFailure("Telegram could not resolve the Worker hostname.") from None
+            raise RuntimeError(f"Telegram {method} failed; check your bot token and connection.") from None
+        except (URLError, TimeoutError):
+            # urllib's exception text can include the token-bearing URL.
+            raise RuntimeError(f"Telegram {method} failed; check your bot token and connection.") from None
     if not body.get("ok"):
         raise RuntimeError(f"Telegram {method} failed.")
     return body["result"]
+
+
+def upload_secrets(values):
+    content = json.dumps(values)
+    result = wrangler("secret", "bulk", input_text=content, capture=True, check=False)
+    if not result.returncode:
+        return
+    if "10000" in (result.stdout or ""):
+        # Some OAuth accounts can update individual secrets while the bulk API
+        # rejects authentication. Keep both paths on stdin and redact failures.
+        print("Cloudflare rejected bulk settings; using individual secret uploads...")
+        for name, value in values.items():
+            wrangler("secret", "put", name, input_text=value, capture=True)
+        return
+    print(redact_output(result.stdout or "", content))
+    raise RuntimeError("Cloudflare command failed: secret bulk")
 
 
 def save_config(config):
@@ -107,21 +152,36 @@ def activate(token, url, secret):
         "update_id": -secrets.randbelow(2**31) - 1,
     }).encode(), headers={"Content-Type": "application/json", "User-Agent": USER_AGENT,
                          "X-Telegram-Bot-Api-Secret-Token": secret})
-    try:
-        with urlopen(request, timeout=30) as response:
-            if response.read() != b"OK":
-                raise RuntimeError("Unexpected Worker response.")
-    except (HTTPError, URLError, TimeoutError, RuntimeError):
-        raise RuntimeError("Authenticated Worker check failed. Webhook has not been changed.") from None
+    for attempt in range(6):
+        try:
+            with urlopen(request, timeout=30) as response:
+                if response.read() != b"OK":
+                    raise RuntimeError("Unexpected Worker response.")
+            break
+        except (HTTPError, URLError, TimeoutError, RuntimeError):
+            if attempt == 5:
+                raise RuntimeError("Authenticated Worker check failed. Webhook has not been changed.") from None
+            time.sleep(2)
     telegram(token, "setMyCommands", {"commands": [
         {"command": "list", "description": "Show your shopping list"},
         {"command": "add", "description": "Add items (or just send a message)"},
+        {"command": "feedback", "description": "Share feedback or suggest a feature"},
         {"command": "help", "description": "How to use the shopping list"},
     ]})
     telegram(token, "setMyDescription", {"description":
         "Remember it. Add it. Buy it. Send shopping items anytime, then tap them off your list at the store."})
-    telegram(token, "setWebhook", {"url": url + "/webhook", "secret_token": secret,
-                                   "allowed_updates": ["message", "callback_query"], "max_connections": 1})
+    webhook = {"url": url + "/webhook", "secret_token": secret,
+               "allowed_updates": ["message", "callback_query"], "max_connections": 1}
+    try:
+        telegram(token, "setWebhook", webhook)
+    except TelegramDNSFailure:
+        # Telegram supports an explicit destination IP while retaining the HTTPS
+        # hostname. Resolve it fresh each deployment; never hard-code an edge IP.
+        address = socket.getaddrinfo(urlsplit(url).hostname, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+        if not ipaddress.ip_address(address).is_global:
+            raise RuntimeError("Worker DNS did not resolve to a public address.") from None
+        telegram(token, "setWebhook", {**webhook, "ip_address": address})
+        print("Telegram DNS lookup failed; registered the webhook using its current public IP.")
     info = telegram(token, "getWebhookInfo")
     if info["url"] != url + "/webhook":
         raise RuntimeError("Telegram did not register the expected webhook.")
@@ -143,6 +203,10 @@ def main():
     if not (ROOT / "node_modules" / "wrangler" / "bin" / "wrangler.js").exists():
         raise RuntimeError("Run npm ci and uv sync --locked in this folder first.")
     load_environment()
+    feedback_admin = os.environ.get("FEEDBACK_ADMIN_CHAT_ID", "").strip()
+    if feedback_admin and (not feedback_admin.isascii() or not feedback_admin.isdigit()
+                           or not 0 < int(feedback_admin) <= 2**52 - 1):
+        raise RuntimeError("FEEDBACK_ADMIN_CHAT_ID must be a positive numeric Telegram private chat ID.")
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         if not sys.stdin.isatty():
@@ -151,6 +215,10 @@ def main():
     bot = telegram(token, "getMe")
     print(f"Deploying @{bot['username']} on Cloudflare's free tier.")
     config = load_config()
+    if feedback_admin:
+        crons = config.setdefault("triggers", {}).setdefault("crons", [])
+        if "*/5 * * * *" not in crons:
+            crons.append("*/5 * * * *")
     # Use this bot's ID to avoid overwriting another bot's Worker or database.
     if config["name"] == "telegram-shopping-list":
         config["name"] += f"-{bot['id']}"
@@ -202,9 +270,12 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
         raise RuntimeError("WEBHOOK_SECRET must use letters, digits, underscores or hyphens (1–256 characters).")
     print("Uploading bot secrets to Cloudflare...")
-    wrangler("secret", "bulk", input_text=json.dumps({
+    worker_secrets = {
         "TELEGRAM_BOT_TOKEN": token, "WEBHOOK_SECRET": secret,
-    }), capture=True)
+    }
+    if "FEEDBACK_ADMIN_CHAT_ID" in os.environ:
+        worker_secrets["FEEDBACK_ADMIN_CHAT_ID"] = feedback_admin
+    upload_secrets(worker_secrets)
     STATE.write_text(json.dumps({"url": url, "bot_username": bot["username"]}, indent=2) + "\n", encoding="utf-8")
     print("Checking Worker health and connecting Telegram...")
     activate(token, url, secret)
