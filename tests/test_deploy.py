@@ -14,6 +14,44 @@ spec.loader.exec_module(deploy)
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_maintenance_check_requires_explicit_new_worker_response(self):
+        response=MagicMock()
+        response.read.return_value=b'{"ok":false,"maintenance":true}'
+        error=deploy.HTTPError('https://bot.example/healthz',503,'maintenance',{},response)
+        with patch.object(deploy,'urlopen',side_effect=error):
+            deploy.verify_maintenance('https://bot.example')
+
+    def test_feature_migration_preflight_and_integrity_use_aggregates(self):
+        result=subprocess.CompletedProcess([],0,'[{"results":[]}]')
+        with patch.object(deploy,'wrangler',return_value=result) as run:
+            self.assertTrue(deploy.feature_schema_pending())
+        self.assertIn('sqlite_master',run.call_args.args[-2])
+
+    def test_cutover_deploys_maintenance_before_migration_and_releases_after_verification(self):
+        config=json.loads(deploy.TEMPLATE.read_text())
+        config['account_id']='a'*32
+        config['d1_databases'][0]['database_id']='22222222-2222-2222-2222-222222222222'
+        events=[]
+        def wrangler(*args,**kwargs):
+            events.append(args)
+            return subprocess.CompletedProcess([],0,'https://bot.example.workers.dev' if args==('deploy',) else '')
+        def secrets(values):
+            events.append(('settings',values['MAINTENANCE_MODE']))
+        with patch.dict(os.environ,{'TELEGRAM_BOT_TOKEN':'test-token','PATH':os.environ.get('PATH','')},clear=True), \
+             patch.object(deploy,'load_environment'),patch.object(deploy,'load_config',return_value=config), \
+             patch.object(deploy,'save_config'),patch.object(deploy,'STATE',MagicMock()), \
+             patch.object(deploy,'wrangler',side_effect=wrangler),patch.object(deploy,'upload_secrets',side_effect=secrets), \
+             patch.object(deploy,'feature_schema_pending',return_value=True), \
+             patch.object(deploy,'verify_maintenance',side_effect=lambda url:events.append(('maintenance_confirmed',))), \
+             patch.object(deploy,'backup_before_lists',return_value={}), \
+             patch.object(deploy,'verify_list_migration',side_effect=lambda before:events.append(('integrity_confirmed',))), \
+             patch.object(deploy,'telegram',return_value={'username':'test_bot','id':123}), \
+             patch.object(deploy,'activate'),patch.object(deploy.shutil,'which',return_value='tool'),patch('builtins.print'):
+            deploy.main()
+        self.assertLess(events.index(('settings','1')),events.index(('deploy',)))
+        self.assertLess(events.index(('maintenance_confirmed',)),events.index(('d1','migrations','apply','DB','--remote')))
+        self.assertLess(events.index(('integrity_confirmed',)),events.index(('settings','0')))
+
     def test_secret_goes_through_stdin_not_command_arguments(self):
         with patch.object(deploy.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "")) as run:
             deploy.wrangler("secret", "bulk", input_text='{"token":"private-test-value"}', capture=True)
@@ -110,6 +148,7 @@ class DeploymentTests(unittest.TestCase):
         with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test-token", "FEEDBACK_ADMIN_CHAT_ID": "999",
                                       "PATH": os.environ.get("PATH", "")}, clear=True), \
              patch.object(deploy, "load_environment"), patch.object(deploy, "load_config", return_value=config), \
+             patch.object(deploy, "feature_schema_pending", return_value=False), \
              patch.object(deploy, "save_config") as saved, patch.object(deploy, "STATE", MagicMock()), \
              patch.object(deploy, "wrangler", side_effect=wrangler), \
              patch.object(deploy, "telegram", return_value={"username": "test_bot", "id": 12345}), \

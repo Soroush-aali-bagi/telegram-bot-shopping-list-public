@@ -38,3 +38,12 @@ A real person submitting feedback in Telegram has not been exercised by the agen
 - Final webhook inspection confirmed the expected URL, zero pending updates, and no delivery error. This verifies Telegram accepted the message; reading it on the owner's device was not observed.
 
 The one labelled test feedback row follows normal automatic expiry. A crash after Telegram accepts a message but before success is recorded in D1 can still duplicate an alert with the same reference number. Exhausted attempts remain available in the private owner reader until expiry.
+
+## Multiple-list and sharing release — October 18, 2026
+
+- Feature 001 is implemented and deployed, including migrations `0004_multiple_lists.sql` and `0005_share_replay_quota.sql`. Requirements, decisions and acceptance evidence are in [the feature verification](../specs/001-multiple-shopping-lists/verification.md).
+- **66 tests pass**, including existing feedback/shopping regressions, migration, concurrent quotas, atomic rollback, revision/expiry Undo, target-bound invitations, independent active choices, revoked-access reads, and the repeated-sharing quota fix.
+- Worker build and actual local workerd/D1 integration passed; external Telegram calls alone were mocked. The 20-item first-use path uses 14 application D1 statements.
+- Production cutovers verified maintenance mode, restored private exports locally, checked original item IDs/counts/timestamps, memberships and references, then resumed health/authenticated webhook processing.
+- A labelled owner-only live flow created/rendered/deleted a temporary list, verified actual Telegram pin state and operation replay, and restored the owner's prior active list. Test groceries were explicitly bound to the test list/context.
+- Two-human client observations and direct production CPU/full-load read/write profiling are unperformed and remain open in the feature checklist. Local multi-person behavior and the owner's real Telegram API path were verified separately.

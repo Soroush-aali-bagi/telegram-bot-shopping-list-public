@@ -14,7 +14,22 @@ A Python Telegram bot hosted on **Cloudflare Workers Free + D1 Free**. Send item
 - Send `/help` for instructions. `/add milk` also works.
 - Send `/feedback` and reply to the prompt, or send `/feedback Please add categories`, to share opinions, report a problem, or suggest a feature.
 
-Each private Telegram conversation has its own list. Group chats are rejected. Quantities are plain text (`2 cartons of milk`). Commas and newlines separate items. You can add up to 20 items per message, with 160 characters per item. Repeat names are allowed.
+Each person has a remembered active list. Groceries go to that list, and replies name it. Group chats are rejected. Quantities are plain text (`2 cartons of milk`). Commas and newlines separate items. You can add up to 20 items per message, with 160 characters per item. Repeat names are allowed.
+
+## Multiple lists and sharing
+
+- `/newlist Home` creates a named list and selects it. `/newlist` asks for a name by an explicit reply; closing that prompt leaves grocery entry working.
+- `/lists` or **Switch lists** changes your active list. `/current` shows its name. Your choice is independent of every other person's choice, including shared-list members.
+- A pinned **Active list** message is edited when you switch. `/pin` restores it; `/pin off` disables it. Named replies and navigation continue to work if a Telegram client hides the pin or pinning fails.
+- `/manage` offers rename, sharing, member removal and deletion to the creator. Members can add groceries, buy items, Undo a recent purchase, or leave.
+- `/share` opens Telegram's person picker, then asks for confirmation. An existing bot user who permits automatic additions gets access immediately. A new or protected recipient receives a targeted link through the creator and must open it and press Start. The link works only for the selected account and expires in seven days.
+- `/settings` controls automatic additions. **Leave and stop automatic additions** turns them off globally without removing other existing memberships.
+- Shared lists refresh with **Refresh** or `/list`; existing messages do not update continuously. An old button from a different active context asks you to open that list before changing anything.
+- Only the creator can delete a list, after confirming **Delete for everyone**. Removing a person does not remove their groceries. Previously sent Telegram messages cannot be guaranteed erased from devices or forwarded copies.
+
+Limits: 5 owned lists, 10 accessible lists total, and 5 people per list including the creator and pending invitation reservations. A list holds up to 200 active items. Across lists, each person can add up to 200 new items in 24 hours; creators can create 5 lists and perform 10 new share actions in 24 hours. Retry deliveries do not consume another slot. Names support 1–40 Unicode code points, Persian joining characters and emoji. Existing items were migrated to an owned **My shopping list** with their original IDs and timestamps.
+
+For a first list, choose **Create a list** or **Use My shopping list**. Sending groceries first creates that default list and saves them atomically. Opening an invitation first joins that shared list without creating an unnecessary personal list. No typing numeric user or database IDs is required.
 
 ## Feedback
 
@@ -89,14 +104,14 @@ $env:npm_config_cache = "$PWD\.cache\npm"
 
 ## Reliability and storage
 
-- Bound SQL parameters and indexed per-chat queries protect list isolation and reduce D1 reads.
+- Bound SQL parameters, list membership and creator checks, and indexed queries protect access and reduce D1 reads. An item's original `chat_id` records its source actor for retry safety; it is no longer the resource ownership boundary.
 - Telegram retries temporary failures. An update is acknowledged after processing and Telegram responses complete.
-- Item creation uses `(chat_id, update_id, source_index)` uniqueness, so a retried add cannot duplicate items. Removal and undo are idempotent, rather than toggle operations.
+- A single database operation trigger applies shopping mutations and their compact business receipts atomically. Source identifiers also prevent duplicate items. A retry after switching cannot move an already applied operation into another list.
 - Successfully delivered update IDs are retained for seven days. The webhook is registered with one delivery connection to reduce overlapping updates.
 - Exactly-once Telegram replies are not guaranteed: a crash after sending a reply but before saving its receipt can repeat the reply. The item mutation remains safe.
-- Bought items are hidden immediately, retained for undo for up to seven days, then purged by a daily cron. Active items do not expire. Undo buttons in older list messages work until cleanup.
+- Bought items are hidden immediately and retained for Undo for up to seven days, then purged by daily cleanup. Undo checks that deadline even if cleanup is delayed, and checks the purchase revision. Active items do not expire. Legacy pre-feature buttons request a fresh list; new stale buttons cannot mutate a different active list.
 - Old list messages can become stale; use Refresh or `/list`. Deleted list messages are replaced when possible.
-- Database content consists of Telegram chat IDs, item text, timestamps, and delivery receipts. Incoming payloads and tokens are not logged.
+- Database content includes list names, membership, user display labels/settings, items, expiring hashed invitations, and short-lived receipts/dialogs. Mutation input bodies are cleared before their transaction commits. Incoming payloads and tokens are not logged.
 - D1 Time Travel provides seven days of recovery on the free plan; see [Cloudflare recovery docs](https://developers.cloudflare.com/d1/reference/time-travel/). Export before intentional schema changes with `uv run pywrangler d1 export DB --remote --output shopping-backup.sql`; treat exports as private data.
 
 For webhook problems, check `getWebhookInfo` using your token through a private tool, and inspect `uv run pywrangler tail`. A 503 health response usually means migrations or secrets are missing. A 403 webhook response means the secret is wrong. Free quota exhaustion causes temporary failures until the quota resets.
@@ -107,6 +122,8 @@ See [hosting research and implementation plan](docs/PLAN.md) for the architectur
 
 See [verification results](docs/VERIFICATION.md) for the checks performed and the remaining live deployment requirements.
 
-## Planned features
+## Feature specifications
 
-Multiple named lists and sharing are specified, **not implemented**: [requirements and decisions](specs/001-multiple-shopping-lists/spec.md), [technical plan and research](specs/001-multiple-shopping-lists/plan.md), and [traceable implementation checklist](specs/001-multiple-shopping-lists/tasks.md). Future work follows spec-driven development: update the specification first, then tests and implementation when authorized.
+Multiple named lists and sharing are implemented: [requirements and decisions](specs/001-multiple-shopping-lists/spec.md), [technical plan and research](specs/001-multiple-shopping-lists/plan.md), [traceable implementation checklist](specs/001-multiple-shopping-lists/tasks.md), and [verification evidence](specs/001-multiple-shopping-lists/verification.md). Future work follows spec-driven development: update the specification first, then tests and implementation when authorized.
+
+The `0004` cutover uses maintenance mode to defer webhook processing and scheduled mutations while the new schema is installed. Deployment verifies a private export by restoring it locally, checks item totals/identifiers/timestamps and ownership, then resumes the bot. Private recovery exports under `.cache/backups` are pruned after seven days on subsequent deployments; local files do not have a deletion timer when this computer is off. After shared writes begin, recover with a forward fix or maintenance mode; old per-chat code is not a safe rollback.

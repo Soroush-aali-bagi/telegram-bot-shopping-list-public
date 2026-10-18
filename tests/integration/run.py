@@ -39,8 +39,8 @@ def callback(update_id, data, user=123):
 def main():
     STAGE.mkdir(parents=True, exist_ok=True)
     (STAGE / "src").mkdir(exist_ok=True)
-    for name in ("entry.py", "bot.py"):
-        shutil.copy2(ROOT / "src" / name, STAGE / "src" / name)
+    for source in (ROOT / "src").glob("*.py"):
+        shutil.copy2(source, STAGE / "src" / source.name)
     shutil.copy2(Path(__file__).with_name("fixture.py"), STAGE / "src" / "fixture.py")
     shutil.copytree(ROOT / "python_modules", STAGE / "python_modules", dirs_exist_ok=True)
     config = json.loads((ROOT / "wrangler.example.jsonc").read_text())
@@ -51,13 +51,13 @@ def main():
     config["d1_databases"][0]["database_name"] = "shopping-list-integration"
     config["d1_databases"][0]["migrations_dir"] = str(ROOT / "migrations")
     config["vars"] = {"TELEGRAM_BOT_TOKEN": "123:local-test-token", "WEBHOOK_SECRET": SECRET,
-                      "ALLOWED_USER_IDS": "", "FEEDBACK_ADMIN_CHAT_ID": "999"}
+                      "ALLOWED_USER_IDS": "", "FEEDBACK_ADMIN_CHAT_ID": "999", "BOT_USERNAME": "integration_bot"}
     (STAGE / "wrangler.jsonc").write_text(json.dumps(config), encoding="utf-8")
     environment = dict(os.environ, WRANGLER_SEND_METRICS="false", CI="true",
                        WRANGLER_LOG_PATH=str(STAGE / "wrangler-logs"))
     command = ["node", str(ROOT / "node_modules" / "wrangler" / "bin" / "wrangler.js")]
     # Reset only the disposable fixture database via SQL; never touch the production database.
-    sql = "DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS delivered_updates; DROP TABLE IF EXISTS feedback;\n"
+    sql = "".join("DROP TABLE IF EXISTS " + name + ";\n" for name in ("items", "mutation_receipts", "list_invites", "list_members", "shopping_lists", "bot_users", "delivered_updates", "feedback"))
     sql += "\n".join(path.read_text() for path in sorted((ROOT / "migrations").glob("*.sql")))
     (STAGE / "schema.sql").write_text(sql, encoding="utf-8")
     subprocess.run([*command, "d1", "execute", "DB", "--local", "--file", "schema.sql"],
@@ -81,17 +81,33 @@ def main():
             assert http("/webhook", message(1, "milk"), "wrong")[0] == 403
             assert http("/webhook")[0] == 405
             assert http("/webhook", {"message": {}})[0] == 400
-            for update in (message(1, "milk, eggs"), message(2, "/list"), callback(3, "done:1:0"),
-                           callback(4, "undo:1:0"), message(5, "/list", 456)):
+            def send(update):
                 status, body = http("/webhook", update)
                 assert status == 200, (status, body)
-            calls = json.loads(http("/__test/calls")[1])
-            assert "2 items" in calls[1]["payload"]["text"]
-            assert "1 item" in calls[3]["payload"]["text"]
-            assert "2 items" in calls[5]["payload"]["text"]
-            assert "0 items" in calls[6]["payload"]["text"]
-            assert http("/webhook", message(1, "milk, eggs"))[0] == 200
-            assert len(json.loads(http("/__test/calls")[1])) == len(calls)
+
+            def calls():
+                return json.loads(http("/__test/calls")[1])
+
+            def panel():
+                return next(c["payload"] for c in reversed(calls()) if "Shopping list:" in c["payload"].get("text", ""))
+
+            def find_button(payload, label):
+                return next(b["callback_data"] for row in payload["reply_markup"]["inline_keyboard"] for b in row if label in b["text"])
+
+            send(message(1, "milk, eggs"))
+            assert any(c['method']=='pinChatMessage' for c in calls())
+            send(message(2, "/list"))
+            assert "2 items" in panel()["text"]
+            old_button=find_button(panel(), "milk")
+            send(callback(3, old_button))
+            assert "1 item" in panel()["text"]
+            send(callback(4, find_button(panel(), "Undo")))
+            assert "2 items" in panel()["text"]
+            send(message(5, "/list", 456))
+            assert "Create your first" in calls()[-1]["payload"]["text"]
+            count=len(calls())
+            send(message(1, "milk, eggs"))
+            assert len(calls())==count
             assert http("/webhook", message(6, "/feedback"))[0] == 200
             prompt = json.loads(http("/__test/calls")[1])[-1]["payload"]
             assert prompt["reply_markup"]["force_reply"] is True
@@ -125,10 +141,58 @@ def main():
             assert http("/cdn-cgi/local/scheduled?cron=%2A%2F5%20%2A%20%2A%20%2A%20%2A")[0] == 200
             alert = json.loads(http("/__test/calls")[1])[-1]["payload"]
             assert alert["chat_id"] == 999 and "retry this alert" in alert["text"]
+            assert http('/__test/delete-status')[0]==200
+            pins=sum(c['method']=='pinChatMessage' for c in calls())
+            send(message(16, "/newlist Travel"))
+            assert sum(c['method']=='pinChatMessage' for c in calls())==pins+1
+            send(callback(17, old_button))
+            assert "another list" in calls()[-1]["payload"]["text"]
+            send(message(18, "/lists"))
+            send(callback(19, find_button(calls()[-1]["payload"], "My shopping list")))
+            send(message(20, "/newlist Personal", user=456))
+            send(message(21, "/share"))
+            picker=calls()[-1]["payload"]["reply_markup"]["keyboard"][0][0]["request_users"]
+            selection=message(22,None)
+            selection['message']['users_shared']={'request_id':picker['request_id'],'users':[{'user_id':456,'first_name':'Partner'}]}
+            send(selection)
+            send(callback(23,find_button(calls()[-1]['payload'],'Confirm')))
+            send(message(24,'/lists',user=456))
+            send(callback(25,find_button(calls()[-1]['payload'],'My shopping list'),user=456))
+            send(message(26,'/list',user=456))
+            assert '2 items' in panel()['text']
+            count=len(calls())
+            send(message(27,'bread',user=456))
+            assert not any(c['payload'].get('chat_id')==123 for c in calls()[count:])
+            send(message(28,'/list'))
+            assert '3 items' in panel()['text']
+            shared_button=find_button(panel(),'milk')
+            send(message(29,'/manage'))
+            send(callback(30,find_button(calls()[-1]['payload'],'Remove')))
+            send(callback(31,find_button(calls()[-1]['payload'],'Confirm')))
+            send(callback(32,shared_button,user=456))
+            assert 'no longer have access' in calls()[-1]['payload']['text']
+            send(message(33,'/list',user=456))
+            assert 'Personal' in panel()['text'] and '0 items' in panel()['text']
+            send(callback(34,'done:1:0'))
+            assert 'outdated' in calls()[-1]['payload']['text']
+            send(message(35,'/share'))
+            picker=calls()[-1]['payload']['reply_markup']['keyboard'][0][0]['request_users']
+            selection=message(36,None)
+            selection['message']['users_shared']={'request_id':picker['request_id'],'users':[{'user_id':789,'first_name':'New partner'}]}
+            send(selection)
+            send(callback(37,find_button(calls()[-1]['payload'],'Confirm')))
+            invitation=calls()[-1]['payload']['text'].split('start=')[1]
+            send(message(38,'/start '+invitation,user=888))
+            assert 'invitation is unavailable' in calls()[-1]['payload']['text']
+            send(message(39,'/start '+invitation,user=789))
+            send(message(40,'/deletelist'))
+            send(callback(41,find_button(calls()[-1]['payload'],'Confirm')))
+            send(message(42,'/list',user=789))
+            assert 'Create your first' in calls()[-1]['payload']['text']
             status, body = http("/cdn-cgi/local/scheduled")
             assert status == 200, (status, body)
             print("PASS: actual Python Worker + D1 + Telegram HTTP adapter (mocked outbound only).")
-            print("Verified health, authentication, shopping, feedback prompt/reply, limits, isolation, retries and cron.")
+            print("Verified health, authentication, shopping, named lists, pins, direct sharing, targeted invitations, revocation, deletion, feedback, retries and cron.")
         finally:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/PID", str(server.pid), "/T", "/F"],

@@ -9,6 +9,7 @@ import re
 import secrets
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -133,6 +134,79 @@ def load_config():
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def remote_rows(sql):
+    for attempt in range(3):
+        result = wrangler('d1', 'execute', 'DB', '--remote', '--command', sql, '--json', capture=True, check=False)
+        if not result.returncode:
+            return json.loads(result.stdout)[0]['results']
+        if attempt<2 and any(code in (result.stdout or '') for code in ('7403','10000','429')):
+            time.sleep(1)
+            continue
+        print(redact_output(result.stdout or ''))
+        raise RuntimeError('Cloudflare database inspection failed; no migration should proceed without it.')
+
+
+def feature_schema_pending():
+    return not remote_rows("SELECT name FROM sqlite_master WHERE type='trigger' AND name='apply_list_operation' "
+                           "AND instr(sql,'pending_invite')>0")
+
+
+def verify_maintenance(url):
+    for attempt in range(8):
+        try:
+            with urlopen(Request(url+'/healthz',headers={'User-Agent': USER_AGENT}),timeout=15) as response:
+                body=json.load(response)
+        except HTTPError as error:
+            body=json.load(error) if error.code==503 else {}
+        except (URLError, TimeoutError, ValueError):
+            body={}
+        if body.get('maintenance') is True:
+            return
+        if attempt<7:
+            time.sleep(2)
+    raise RuntimeError('The maintenance Worker was not confirmed. Database migration has not started.')
+
+
+def backup_before_lists():
+    stats=remote_rows('SELECT count(*) AS items,coalesce(sum(id),0) AS ids,coalesce(sum(created_at),0) AS created,'
+                     'coalesce(sum(completed_at),0) AS completed FROM items')[0]
+    if stats['items']>50000:
+        raise RuntimeError('This database needs a resumable migration. Maintenance remains enabled; do not run a bulk backfill.')
+    folder=ROOT/'.cache'/'backups'
+    folder.mkdir(parents=True,exist_ok=True)
+    # Prune private exports older than seven days on subsequent deployments. Never traverse
+    # outside this dedicated folder or remove any other kind of file.
+    for old in folder.glob('feature001-*.sql'):
+        if old.is_file() and old.resolve().parent==folder.resolve() and old.stat().st_mtime<time.time()-604800:
+            old.unlink()
+    path=folder/('feature001-'+str(int(time.time()))+'.sql')
+    wrangler('d1','export','DB','--remote','--output',str(path),capture=True)
+    conn=sqlite3.connect(':memory:')
+    try:
+        conn.executescript(path.read_text(encoding='utf-8-sig'))
+        restored=conn.execute('SELECT count(*),coalesce(sum(id),0),coalesce(sum(created_at),0),coalesce(sum(completed_at),0) FROM items').fetchone()
+        if restored!=tuple(stats[key] for key in ('items','ids','created','completed')):
+            raise RuntimeError('Recovery export verification failed. Migration has not started.')
+    finally:
+        conn.close()
+    print('Private recovery export restored successfully in a local verification database.')
+    return stats
+
+
+def verify_list_migration(before):
+    after=remote_rows('SELECT count(*) AS items,coalesce(sum(id),0) AS ids,coalesce(sum(created_at),0) AS created,'
+                     'coalesce(sum(completed_at),0) AS completed FROM items')[0]
+    checks=remote_rows('SELECT '
+        '(SELECT count(*) FROM items i LEFT JOIN shopping_lists l ON l.id=i.list_id WHERE l.id IS NULL) AS missing_lists,'
+        '(SELECT count(*) FROM shopping_lists l LEFT JOIN list_members m ON m.list_id=l.id AND m.user_id=l.owner_user_id '
+        'WHERE l.deleted_at IS NULL AND m.user_id IS NULL) AS missing_owners,'
+        '(SELECT count(*) FROM bot_users u LEFT JOIN list_members m ON m.user_id=u.user_id AND m.list_id=u.active_list_id '
+        'WHERE u.active_list_id IS NOT NULL AND m.user_id IS NULL) AS invalid_active')[0]
+    if after!=before or any(checks.values()) or remote_rows('PRAGMA foreign_key_check'):
+        raise RuntimeError('List migration integrity check failed. Maintenance remains enabled.')
+    print('List migration verified: item identifiers, timestamps, ownership and references preserved.')
+
+
 def activate(token, url, secret):
     # Wait for the deployed secrets and database to be available before routing updates.
     for attempt in range(12):
@@ -164,6 +238,12 @@ def activate(token, url, secret):
             time.sleep(2)
     telegram(token, "setMyCommands", {"commands": [
         {"command": "list", "description": "Show your shopping list"},
+        {"command": "lists", "description": "Choose your active shopping list"},
+        {"command": "newlist", "description": "Create a named shopping list"},
+        {"command": "manage", "description": "Rename, share, or manage this list"},
+        {"command": "current", "description": "Show your current shopping list"},
+        {"command": "pin", "description": "Restore the current-list indicator"},
+        {"command": "settings", "description": "Control automatic list sharing"},
         {"command": "add", "description": "Add items (or just send a message)"},
         {"command": "feedback", "description": "Share feedback or suggest a feature"},
         {"command": "help", "description": "How to use the shopping list"},
@@ -228,6 +308,7 @@ def main():
     if allowed and not re.fullmatch(r"\s*\d+(\s*,\s*\d+)*\s*", allowed):
         raise RuntimeError("ALLOWED_USER_IDS must contain comma-separated numeric Telegram user IDs.")
     config["vars"]["ALLOWED_USER_IDS"] = allowed
+    config["vars"]["BOT_USERNAME"] = bot['username']
     who = wrangler("whoami", capture=True, check=False)
     if any(text in (who.stdout or "").lower() for text in ("not logged in", "not authenticated")) or who.returncode:
         print("Cloudflare needs your login. Complete the browser login that opens.")
@@ -243,6 +324,7 @@ def main():
     save_config(config)
     print("Preparing the persistent shopping-list database...")
     database = config["d1_databases"][0]
+    created_database = False
     if database["database_id"] == "00000000-0000-0000-0000-000000000000":
         listed = wrangler("d1", "list", "--json", capture=True)
         existing = next((db for db in json.loads(listed.stdout)
@@ -255,8 +337,14 @@ def main():
             if not match:
                 raise RuntimeError("Could not read the new D1 ID. Set database_id in wrangler.jsonc and rerun.")
             database["database_id"] = match.group(0)
+            created_database = True
         save_config(config)
-    wrangler("d1", "migrations", "apply", "DB", "--remote")
+    cutover = not created_database and feature_schema_pending()
+    if cutover:
+        print('Preparing a controlled list migration. Requests will be retried during maintenance.')
+        upload_secrets({'MAINTENANCE_MODE': '1'})
+    else:
+        wrangler("d1", "migrations", "apply", "DB", "--remote")
     # Create the actual Worker first. Secret bulk otherwise tries to bootstrap an
     # empty draft Worker, which can fail before reporting useful diagnostics.
     # Wrangler preserves secrets on subsequent code deployments.
@@ -266,6 +354,11 @@ def main():
     if not urls:
         raise RuntimeError("No workers.dev URL found. Enable the workers.dev subdomain in Cloudflare and rerun.")
     url = urls[-1]
+    if cutover:
+        verify_maintenance(url)
+        before = backup_before_lists()
+        wrangler('d1', 'migrations', 'apply', 'DB', '--remote')
+        verify_list_migration(before)
     secret = os.environ.get("WEBHOOK_SECRET") or secrets.token_urlsafe(32)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
         raise RuntimeError("WEBHOOK_SECRET must use letters, digits, underscores or hyphens (1–256 characters).")
@@ -275,6 +368,7 @@ def main():
     }
     if "FEEDBACK_ADMIN_CHAT_ID" in os.environ:
         worker_secrets["FEEDBACK_ADMIN_CHAT_ID"] = feedback_admin
+    worker_secrets['MAINTENANCE_MODE'] = '0'  # Release maintenance after all other individual uploads.
     upload_secrets(worker_secrets)
     STATE.write_text(json.dumps({"url": url, "bot_username": bot["username"]}, indent=2) + "\n", encoding="utf-8")
     print("Checking Worker health and connecting Telegram...")

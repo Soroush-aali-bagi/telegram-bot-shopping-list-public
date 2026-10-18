@@ -3,6 +3,8 @@
 import re
 from time import time
 
+from lists import ListStore
+
 PAGE_SIZE = 10
 MAX_NAME = 160
 MAX_ADD = 20
@@ -19,17 +21,6 @@ FEEDBACK_PROMPT = (
     "Please avoid personal or sensitive details.\n\n"
     "This prompt works for 24 hours. Close the reply to keep adding groceries."
 )
-HELP = (
-    "🛒 Your shopping list\n\n"
-    "Send an item whenever you remember it: milk\n"
-    "Add several with commas or new lines: milk, eggs, bread\n\n"
-    "/list — see your list when shopping\n"
-    "Tap an item to mark it bought and remove it. Tap Undo to bring it back.\n"
-    "/add — add items (ordinary messages work too)\n"
-    "/feedback — share an opinion or suggest a feature\n"
-    "/help — show these instructions\n\n"
-    "Your list is private to this conversation."
-)
 
 
 def parse_items(text):
@@ -44,7 +35,7 @@ def parse_items(text):
     return ["".join(c for c in name if c.isprintable()).strip() for name in names]
 
 
-class Store:
+class Store(ListStore):
     def __init__(self, db):
         self.db = db
 
@@ -58,48 +49,15 @@ class Store:
             "INSERT OR IGNORE INTO delivered_updates(update_id) VALUES (?)", update_id
         )
 
-    async def add(self, chat_id, update_id, names):
-        await self.db.batch([
-            ("INSERT OR IGNORE INTO items(chat_id, name, source_update, source_index) "
-             "VALUES (?, ?, ?, ?)", (chat_id, name, update_id, index))
-            for index, name in enumerate(names)
-        ])
-
-    async def page(self, chat_id, page):
-        rows = await self.db.query(
-            "SELECT count(*) AS total FROM items WHERE chat_id = ? AND completed_at IS NULL",
-            chat_id,
-        )
-        total = rows[0]["total"]
-        pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-        page = max(0, min(page, pages - 1))
-        items = await self.db.query(
-            "SELECT id, name FROM items WHERE chat_id = ? AND completed_at IS NULL "
-            "ORDER BY id LIMIT ? OFFSET ?", chat_id, PAGE_SIZE, page * PAGE_SIZE
-        )
-        return items, total, page, pages
-
-    async def complete(self, chat_id, item_id):
-        # A repeated tap never toggles an item back into the list.
-        return await self.db.query(
-            "UPDATE items SET completed_at = coalesce(completed_at, unixepoch()) "
-            "WHERE chat_id = ? AND id = ? RETURNING id, name", chat_id, item_id
-        )
-
-    async def undo(self, chat_id, item_id):
-        return await self.db.query(
-            "UPDATE items SET completed_at = NULL WHERE chat_id = ? AND id = ? "
-            "RETURNING id, name", chat_id, item_id
-        )
-
     async def cleanup(self):
         await self.db.batch([
-            ("DELETE FROM delivered_updates WHERE delivered_at < unixepoch() - 604800", ()),
-            ("DELETE FROM items WHERE completed_at < unixepoch() - 604800", ()),
+            ("DELETE FROM delivered_updates WHERE update_id IN (SELECT update_id FROM delivered_updates WHERE delivered_at < unixepoch() - 604800 LIMIT 5000)", ()),
+            ("DELETE FROM items WHERE id IN (SELECT id FROM items WHERE completed_at < unixepoch() - 604800 LIMIT 5000)", ()),
             ("DELETE FROM feedback WHERE id IN (SELECT id FROM feedback "
              "WHERE created_at < unixepoch() - ? ORDER BY created_at LIMIT 5000)",
              (FEEDBACK_RETENTION,)),
         ])
+        await self.cleanup_lists()
         if await self.db.query(
             "SELECT id FROM feedback WHERE created_at < unixepoch() - ? LIMIT 1",
             FEEDBACK_RETENTION,
@@ -159,7 +117,7 @@ class Store:
         )
 
 
-class Bot:
+class FeedbackBot:
     def __init__(self, store, telegram, allowed_user_ids="", bot_user_id=None,
                  feedback_admin_chat_id=None):
         self.store = store
@@ -172,37 +130,6 @@ class Bot:
 
     async def send(self, chat_id, text, **extra):
         return await self.telegram.call("sendMessage", {"chat_id": chat_id, "text": text, **extra})
-
-    async def show_list(self, chat_id, page=0, message_id=None, undo_id=None, notice=None):
-        items, total, page, pages = await self.store.page(chat_id, page)
-        lines = [f"🛒 Shopping list · {total} item{'s' if total != 1 else ''}"]
-        if notice:
-            lines.extend(["", notice])
-        if items:
-            lines.extend(["", "Tap an item below when you buy it."])
-            lines.extend(f"{page * PAGE_SIZE + index + 1}. {item['name']}" for index, item in enumerate(items))
-        else:
-            lines.extend(["", "All done! Send a message to add your next item."])
-        if pages > 1:
-            lines.extend(["", f"Page {page + 1} of {pages}"])
-        keyboard = [[{"text": f"✓ {item['name']}", "callback_data": f"done:{item['id']}:{page}"}]
-                    for item in items]
-        navigation = []
-        if page:
-            navigation.append({"text": "← Previous", "callback_data": f"page:{page - 1}"})
-        if page + 1 < pages:
-            navigation.append({"text": "Next →", "callback_data": f"page:{page + 1}"})
-        if navigation:
-            keyboard.append(navigation)
-        if undo_id is not None:
-            keyboard.append([{"text": "↩ Undo last removal", "callback_data": f"undo:{undo_id}:{page}"}])
-        keyboard.append([{"text": "🔄 Refresh list", "callback_data": f"page:{page}"}])
-        payload = {"chat_id": chat_id, "text": "\n".join(lines), "reply_markup": {"inline_keyboard": keyboard}}
-        if message_id is not None:
-            payload["message_id"] = message_id
-            await self.telegram.call("editMessageText", payload)
-        else:
-            await self.telegram.call("sendMessage", payload)
 
     async def handle(self, update):
         update_id = update["update_id"]
@@ -260,31 +187,8 @@ class Bot:
                 await self.send(chat_id, "That feedback prompt has expired. Send /feedback to start again.")
             else:
                 await self.submit_feedback(chat_id, update_id, text)
-        elif command in ("/start", "/help"):
-            await self.send(chat_id, HELP, reply_markup={
-                "keyboard": [[{"text": "🛒 Show my list"}]], "resize_keyboard": True,
-                "is_persistent": True,
-            })
-            await self.show_list(chat_id)
-        elif command == "/list" or text == "🛒 Show my list":
-            await self.show_list(chat_id)
-        elif command not in (None, "/add"):
-            await self.send(chat_id, "Use /list for shopping, /feedback for suggestions, or send an item to add it.")
         else:
-            try:
-                names = parse_items(text)
-                if any(not name for name in names):
-                    raise ValueError("Please send visible text for each item.")
-            except ValueError as error:
-                await self.send(chat_id, str(error))
-                return
-            await self.store.add(chat_id, update_id, names)
-            confirmation = f"Added {len(names)} item{'s' if len(names) != 1 else ''}:\n"
-            confirmation += "\n".join(f"• {name}" for name in names[:PAGE_SIZE])
-            if len(names) > PAGE_SIZE:
-                confirmation += f"\n…and {len(names) - PAGE_SIZE} more. Open your list to see them all."
-            await self.send(chat_id, confirmation,
-                            reply_markup={"inline_keyboard": [[{"text": "🛒 Open shopping list", "callback_data": "page:0"}]]})
+            await self.send(chat_id, "Use /feedback followed by your suggestion.")
 
     async def submit_feedback(self, chat_id, update_id, text):
         body = "".join(c for c in text if c.isprintable() or c in "\n\t\u200c\u200d").strip()
@@ -328,29 +232,11 @@ class Bot:
             for record in await self.store.pending_feedback_notifications():
                 await self.notify_feedback(record["id"])
 
-    async def handle_callback(self, chat_id, callback):
-        data = callback.get("data", "")
-        match = re.fullmatch(r"(done|undo):(\d{1,19}):(\d{1,9})|page:(\d{1,9})", data)
-        if not match:
-            await self.telegram.call("answerCallbackQuery", {
-                "callback_query_id": callback["id"], "text": "Open a fresh list with /list."
-            })
-            return
-        action, item_id, page, page_only = match.groups()
-        page = int(page if page is not None else page_only)
-        notice, undo_id = None, None
-        answer = "List refreshed"
-        if action:
-            item_id = int(item_id)
-            rows = await (self.store.complete(chat_id, item_id) if action == "done"
-                          else self.store.undo(chat_id, item_id))
-            if rows:
-                if action == "done":
-                    notice = f"✓ Bought: {rows[0]['name']}"
-                    undo_id, answer = item_id, "Bought and removed ✓"
-                else:
-                    notice, answer = f"↩ Restored: {rows[0]['name']}", "Item restored"
-            else:
-                answer = "This item is no longer available."
-        await self.telegram.call("answerCallbackQuery", {"callback_query_id": callback["id"], "text": answer})
-        await self.show_list(chat_id, page, callback["message"]["message_id"], undo_id, notice)
+
+
+from list_bot import ListBot
+
+
+class Bot(ListBot, FeedbackBot):
+    """Shopping list UI with the existing private feedback behavior."""
+    pass

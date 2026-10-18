@@ -1,12 +1,12 @@
 # Technical plan: multiple shopping lists
 
-Feature 001 · Version 1.0 · October 17, 2026 · Proposed architecture, not deployed behavior.
+Feature 001 · Version 1.1 · Updated October 18, 2026 · Implemented and deployed; see verification evidence.
 
 Requirements are authoritative in [spec.md](spec.md). Execution order and evidence belong in [tasks.md](tasks.md).
 
 ## 1. Research and feasibility
 
-Official documentation checked October 17, 2026:
+Official documentation checked October 17 and rechecked October 18, 2026:
 
 | Finding | Design implication | Source |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ Target normal shopping paths below 35 D1 statements even for a 20-item add, with
 
 ## 7. Existing-data migration and release strategy
 
-No migration is executed during this specification task. When implementation is authorized:
+Implementation was authorized October 18. Release procedure:
 
 1. Inventory exact current schema/migration numbers and aggregate sizes. The current repository has migrations through `0003`; choose the next unused number at implementation time. Use private recovery/export procedures and verify restore steps.
 2. Prepare an expand/backfill/cutover migration. Backfill one owned list and creator membership for each distinct legacy item owner, assign all their items to it, and populate active user state. Seed known-user records from distinct item/feedback chat IDs without copying feedback contents. Preserve existing item IDs and source uniqueness. Empty-history people initialize lazily. Feedback-only users get a user/settings record but no unnecessary list. There is no way to reconstruct the identity of a historical empty-chat user from today's ID-only transport receipts; treat such an unrecognized recipient through the invitation path rather than promise prior bot usage can always be detected.
@@ -108,4 +108,16 @@ Unit/SQLite tests cover AC-01–18 and real concurrent connections for caps/revo
 
 Add migration fixtures for legacy active/completed/oversized/empty users; mutation failures between SQL steps and after Telegram acceptance; expired invitations before cleanup; deleted status messages; blocked recipients; wrong accounts; canceled dialogs; full membership/list caps; and feedback during onboarding. Verify query plans and row/query counts against worst allowed sizes.
 
-Deployment follows a later authorized implementation request and all checklist gates. This documentation step runs only document consistency/link checks; no bot tests are reported as proof of this unimplemented feature.
+Implementation and deployment were authorized by the owner. Local tests and the live owner-only check are recorded separately in [verification.md](verification.md); no two-human client run is claimed.
+
+## 9. Implementation decisions and evidence — October 18
+
+The logical requirements are unchanged. `migrations/0004_multiple_lists.sql` implements the schema and a single `AFTER INSERT` operation trigger. `src/lists.py` submits a compact operation to that trigger, which validates membership/context/limits, applies the mutation and finalizes its receipt in one SQLite transaction. This selects the plan's single-statement alternative instead of coordinating a longer application batch. JSON payloads containing item/name inputs are cleared inside the same transaction, before commit; only bounded result metadata and source identifiers persist. Database-enforced limits live together in this migration; future changes need a new forward migration and matching UI text.
+
+`src/list_bot.py` implements navigation, explicit management dialogs, the person picker, confirmations, targeted links, shared-list actions, and status repair. `src/bot.py` retains the feedback/transport behavior and composes it with the new UI/store. Every item/member/invitation read checks current access in that SQL statement, including a tested revocation between context lookup and item read.
+
+The migration adds a nullable physical `items.list_id` column for a safe expansion, backfills every item, then enforces required list IDs through `items_require_list`. The trigger rejects legacy inserts without routing. The deployment's maintenance Worker prevents all shopping and scheduled mutations across the backfill; a private D1 export is restored locally and its item count/identifier/timestamp totals verified before migration. Post-migration checks verify those totals, ownership, references and foreign keys before releasing maintenance. Cached recovery exports are eligible for pruning after seven days on later deployments; this is not a guaranteed deletion timer on a powered-off local computer.
+
+Local validation currently includes 66 tests, actual workerd/D1 flows, a deleted-status-message replacement through the production Telegram adapter, quota races on independent SQLite connections, rollback after an injected item failure, and worst permitted add/callback sizes. The 20-item path is below 35 application D1 statements. Direct production CPU profiling and two human Telegram clients remain distinct release observations; successful Free-plan processing alone is not a CPU measurement.
+
+Migration `0005_share_replay_quota.sql` fixes a regression found by a new failing acceptance test: repeat shares to an existing member must not consume the new-share limit, and repeat pending shares must preserve the existing token. The trigger was replaced with a forward migration through maintenance; the earlier applied `0004` remains unchanged. Final unit count: 66; local Worker/D1 and production activation passed.

@@ -2,6 +2,8 @@
 
 Reviewed October 13, 2026. This is an assessment of the existing implementation and deployed database, not a migration or a change to live retention.
 
+Update, October 18: feature 001 implements named and shared lists. Current authorization uses live list membership and creator authority; an item's original `chat_id` is retained only for source/retry identity. There are now eight application tables. The earlier per-chat findings below are historical. Current schema purposes, lifecycle, migration and verification are documented in [the feature plan](../specs/001-multiple-shopping-lists/plan.md) and [verification](../specs/001-multiple-shopping-lists/verification.md).
+
 Update, October 17: the feedback feature adds a sixth table, `feedback`, for private user submissions with 30-day retention and indexed daily cleanup. Existing shopping-item and receipt retention remains unchanged. See [feedback plan](FEEDBACK_PLAN.md); the observations below describe the earlier five-table schema.
 
 ## Verdict

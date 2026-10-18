@@ -46,7 +46,7 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]["body"], "Great bot, thanks!\nPlease add categories.")
         items = (await self.store.page(123, 0))[0]
         self.assertEqual([item["name"] for item in items], ["milk"])
-        self.assertIn("Thanks!", self.telegram.calls[-2][1]["text"])
+        self.assertTrue(any('Thanks!' in p.get('text','') for _, p in self.telegram.calls))
 
     async def test_inline_command_supports_bot_suffix_and_unicode(self):
         await self.bot.handle(message(1, "/feedback@list_kharid_bot لطفاً، دسته‌بندی اضافه کنید 🛒"))
@@ -144,6 +144,7 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.store.page(123, 0))[1], 2)
 
     async def test_commands_in_reply_still_work(self):
+        await self.bot.handle(message(100, '/newlist Home'))
         await self.bot.handle(reply(1, "/list"))
         self.assertIn("Shopping list", self.telegram.calls[-1][1]["text"])
         await self.bot.handle(reply(2, "/add milk"))

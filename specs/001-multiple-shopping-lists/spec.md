@@ -1,8 +1,8 @@
 # Multiple shopping lists and sharing
 
-Feature: 001 · Version: 1.0 · Date: October 17, 2026
+Feature: 001 · Version: 1.1 · Updated: October 18, 2026
 
-Status: specification prepared; the three product decisions below are confirmed by the owner. Other defaults are explicitly identified. Implementation and deployment are not authorized by this specification-writing request.
+Status: implemented and deployed October 18, 2026. Local acceptance and an authorized owner-chat production check passed. Two-human Telegram-client observations remain unperformed; see [verification evidence](verification.md). The three product decisions below are confirmed by the owner. Other defaults are explicitly identified.
 
 Read [the technical plan](plan.md) and [the implementation checklist](tasks.md) alongside this document. This document defines behavior; the plan defines the proposed implementation. Requirement IDs connect them to acceptance tests.
 
@@ -63,7 +63,7 @@ Ordinary text and `/add` target this person's active list at the time the operat
 
 > 📍 Active list: Home Shopping List
 >
-> New items you send go here.
+> (New items you send go here.)
 >
 > [Open list] [Switch lists]
 
@@ -164,4 +164,4 @@ Commands are shortcuts; ordinary users should be able to use buttons. No typing 
 
 ## 7. Spec-driven change control
 
-Before coding, read this spec, plan and checklist; resolve discovered contradictions in the documents first. Turn acceptance scenarios into failing tests, implement in dependency order, and update the traceability checklist with real evidence. A changed requirement requires a spec revision and corresponding test/task changes. Passing tests alone do not authorize deployment. The next user request must authorize implementation; this request produces documentation only.
+Before coding, read this spec, plan and checklist; resolve discovered contradictions in the documents first. Turn acceptance scenarios into failing tests, implement in dependency order, and update the traceability checklist with real evidence. A changed requirement requires a spec revision and corresponding test/task changes. Passing tests alone do not authorize deployment. The owner authorized implementation on October 18; earlier session authorization covers completion and deployment of the working bot. Subsequent specification-only requests still do not authorize implementation.

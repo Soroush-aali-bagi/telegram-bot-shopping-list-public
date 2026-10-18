@@ -68,9 +68,12 @@ class Default(WorkerEntrypoint):
         path = urlsplit(request.url).path
         token = getattr(self.env, "TELEGRAM_BOT_TOKEN", "")
         secret = getattr(self.env, "WEBHOOK_SECRET", "")
+        maintenance = str(getattr(self.env, "MAINTENANCE_MODE", "0")).lower() in ("1", "true")
         if path == "/healthz" and request.method == "GET":
+            if maintenance:
+                return Response.json({"ok": False, "maintenance": True}, status=503)
             try:
-                await D1(self.env.DB).query("SELECT id FROM items LIMIT 1")
+                await D1(self.env.DB).query("SELECT user_id FROM bot_users LIMIT 1")
                 ready = bool(token and secret)
                 return Response.json({"ok": ready}, status=200 if ready else 503)
             except Exception:
@@ -84,6 +87,8 @@ class Default(WorkerEntrypoint):
         supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
         if not hmac.compare_digest(supplied.encode(), secret.encode()):
             return Response("Forbidden", status=403)
+        if maintenance:
+            return Response("Updating shopping lists. Please try again shortly.", status=503)
         # Telegram messages are far smaller than this; bound malformed payloads.
         body = await request.text()
         if len(body) > 65536:
@@ -101,6 +106,7 @@ class Default(WorkerEntrypoint):
             await Bot(Store(D1(self.env.DB)), Telegram(token),
                       getattr(self.env, "ALLOWED_USER_IDS", ""),
                       bot_user_id=int(token.split(":", 1)[0]),
+                      bot_username=getattr(self.env, "BOT_USERNAME", ""),
                       feedback_admin_chat_id=getattr(self.env, "FEEDBACK_ADMIN_CHAT_ID", "")).handle(update)
         except Exception as error:
             # Never log payloads, tokens, or exception messages containing HTTP URLs.
@@ -109,6 +115,8 @@ class Default(WorkerEntrypoint):
         return Response("OK")
 
     async def scheduled(self, controller, env, ctx):
+        if str(getattr(self.env, "MAINTENANCE_MODE", "0")).lower() in ("1", "true"):
+            return
         store = Store(D1(self.env.DB))
         if getattr(controller, "cron", "") != "*/5 * * * *":
             await store.cleanup()
