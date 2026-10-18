@@ -4,9 +4,13 @@ Consult this file at the start of each request about this repository. Apply thes
 
 ## Product and code map
 
-This is a Python Telegram shopping-list bot on **Cloudflare Workers Free + D1 Free**. People add items in private chats, view their list, tap purchases to remove them, and optionally undo a removal.
+This is a Python Telegram shopping-list bot on **Cloudflare Workers Free + D1 Free**. People use private chats with named personal/shared lists, an independent active-list choice, purchased-item buttons, and Undo.
 
 - `src/bot.py`: bot behavior, ownership checks, and database queries.
+- `src/lists.py`: list store, explicit management dialogs, indexed reads and bounded cleanup.
+- `src/list_bot.py`: named-list UI, person selection, sharing, confirmations and pinned status repair.
+- `migrations/0004_multiple_lists.sql`: list schema, legacy backfill, and the atomic operation trigger. Applied in production: change it only through forward migrations.
+- `migrations/0005_share_replay_quota.sql`: forward trigger update preserving no-op share quotas and pending invitation tokens.
 - `src/entry.py`: Worker entrypoint, authenticated webhook, D1 adapter, Telegram HTTP client, and scheduled cleanup.
 - `migrations/`: versioned SQL schema changes.
 - `scripts/deploy.py`: dotenv loading, provisioning, deployment, and activation checks.
@@ -32,6 +36,7 @@ This is a Python Telegram shopping-list bot on **Cloudflare Workers Free + D1 Fr
 - Feedback expires after **30 days**, with daily deletion normally by day 31. Submission prompts expire after 24 hours without database state. Preserve the 2,000-character and five-per-person-per-24-hour limits, ownership checks, retry deduplication, and bounded cleanup unless intentionally changing this feature. See `docs/FEEDBACK_PLAN.md`.
 - Feedback alerts go only to the verified numeric private `FEEDBACK_ADMIN_CHAT_ID` Worker secret, never an update-supplied recipient. Keep alerts plain text, omit sender IDs, and disable link previews. Preserve immediate delivery, atomic claims, bounded backoff (eight attempts), and five-minute retries (five records/run). The retry cron must not run full cleanup. Database expiry does not remove Telegram alerts. User-facing feedback messages omit retention wording at the owner's request.
 - A timestamp alone does not delete anything. Implement and verify scheduled cleanup for expiring data. Keep deletion indexed, idempotent, and bounded as volume grows; make failures and backlog diagnosable without logging personal contents.
+- Live lists, memberships/settings, and unfinished items persist for ongoing use. Invites and business mutation receipts expire in seven days; dialog context in 15 minutes. The daily job purges deleted-list items in chunks of 500 and removes nameless tombstones after the replay window and child cleanup. No new cleanup runs in the five-minute feedback retry job. Private local migration exports are pruned on later deployments after seven days, not by a guaranteed local timer.
 - Enforce user-visible expiry deadlines in queries as well as cleanup. An expired Undo action should not become valid merely because cleanup is late. Check current behavior before claiming this safeguard is implemented.
 - Preserve retry safety when purging items or receipts. Removing an item's source identifiers too early can allow a retried add to recreate it; use independent mutation tracking if shortening retention requires it.
 - Do not wipe unfinished lists or internal platform tables to save space. `d1_migrations`, `sqlite_sequence`, and `_cf_KV` are infrastructure metadata, not shopping activity logs. Keep item IDs non-reusable so stale buttons cannot affect new items.
@@ -40,7 +45,8 @@ This is a Python Telegram shopping-list bot on **Cloudflare Workers Free + D1 Fr
 ## People must remain isolated
 
 - Derive identity from authenticated Telegram updates. For this private-chat product, verify that the private chat belongs to the sender; check callback senders too.
-- Scope every item read, change, removal, and Undo to the owner's `chat_id`. An item ID in a button is not authorization. Group or shared lists require an intentional ownership model before implementation.
+- Scope every item read, change, removal, and Undo to the live list and the actor's current membership. The item's `chat_id` is now its original source actor for deduplication, not its owner. Creator authority lives in `shopping_lists.owner_user_id`; group chats remain unsupported.
+- Preserve 5 owned/10 total lists per person, 5 people per list including pending reservations, independent active choices, context-bound callbacks, and revision-bound Undo. All resource queries must check access in that SQL statement, including reads after an earlier context lookup. Share tokens are hashed and recipient-bound; never grant arbitrary usernames access or switch another person's valid active list when sharing.
 - Use bound SQL parameters and appropriate ownership indexes. Check query plans when changing important queries.
 - Preserve update deduplication, safe retries, and state-setting operations rather than blind toggles. A check followed by a write is not automatically atomic, and a D1 session is not a transaction around an entire handler.
 - Coordinate concurrent processing before increasing webhook connections. Consider atomic claims with recovery or per-chat serialization; do not mark unfinished work delivered or claim exactly-once Telegram replies without supporting evidence.
@@ -71,5 +77,7 @@ This is a Python Telegram shopping-list bot on **Cloudflare Workers Free + D1 Fr
 
 - Wrangler commands require local `wrangler.jsonc`; on a fresh clone use the example template without overwriting an existing configuration. See `README.md` for the project-local uv/cache setup if the global uv is too old. The integration runner requires the vendored runtime produced by the dry-run build.
 - For authorized deployment, use `python scripts/deploy.py`, then verify Worker health, authenticated processing, and Telegram webhook registration. Distinguish mocked/local checks from live checks and a real user's conversation.
+- Feature 001 deployment uses the script's controlled maintenance/backfill/export verification path. Do not run a live `0004` backfill beside legacy writers, roll back to old per-chat code after shared writes, or restore a recovery export over later writes without an explicit recovery decision.
 - Update documentation when behavior, retention, schema, or operational commands change. Keep this file concise and accurate; record detailed investigations in `docs/`.
+- After completing a change and its required checks, commit the relevant files before reporting completion unless the user explicitly asks not to commit. Keep commits focused, preserve unrelated work, and exclude secrets and generated/private files.
 - Report what changed, what was verified, and material limitations in plain language. If account verification or missing permissions blocks work, explain the exact remaining user action after completing unaffected work.
