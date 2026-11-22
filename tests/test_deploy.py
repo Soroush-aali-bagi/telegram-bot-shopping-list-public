@@ -14,6 +14,41 @@ spec.loader.exec_module(deploy)
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_video_deployment_is_separate_and_loads_existing_environment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            public = root / 'video-site' / 'public'
+            public.mkdir(parents=True)
+            (public / 'video.mp4').write_bytes(b'mp4')
+            (public / 'poster.jpg').write_bytes(b'jpg')
+            result = subprocess.CompletedProcess([], 0, 'Video deployed')
+            with patch.object(deploy, 'ROOT', root), \
+                 patch.object(deploy, 'load_environment') as load, \
+                 patch.object(deploy.subprocess, 'run', return_value=result) as run, \
+                 patch.object(deploy, 'telegram') as telegram, \
+                 patch.object(deploy, 'main') as bot_setup:
+                deploy.deploy_video_site()
+            load.assert_called_once_with()
+            command = run.call_args.args[0]
+            self.assertEqual(command[-5:], ['deploy', '--config', str(root / 'video-site' / 'wrangler.json'), '--var', 'VIDEO_BYTES:3'])
+            self.assertEqual(run.call_args.kwargs['env']['CI'], 'true')
+            telegram.assert_not_called()
+            bot_setup.assert_not_called()
+
+    def test_video_deployment_rejects_an_oversized_asset_before_upload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            public = root / 'video-site' / 'public'
+            public.mkdir(parents=True)
+            with (public / 'video.mp4').open('wb') as video:
+                video.truncate(25 * 1024 * 1024)
+            with patch.object(deploy, 'ROOT', root), \
+                 patch.object(deploy, 'load_environment'), \
+                 patch.object(deploy.subprocess, 'run') as run:
+                with self.assertRaisesRegex(RuntimeError, 'smaller than 25 MiB'):
+                    deploy.deploy_video_site()
+            run.assert_not_called()
+
     def test_maintenance_check_requires_explicit_new_worker_response(self):
         response=MagicMock()
         response.read.return_value=b'{"ok":false,"maintenance":true}'

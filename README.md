@@ -82,6 +82,8 @@ Tokens are sent to Telegram and stored in Cloudflare's encrypted Worker secrets.
 
 ## Develop and test
 
+An independent, completely Free video-player site is prepared in [video-site](video-site/README.md). It has a separate deployment option, `python scripts/deploy.py --video-site`, and does not run bot setup or database migrations. Media files remain private local inputs outside Git; deployment makes that video public. See its [requirements and verification](specs/002-video-share/spec.md).
+
 ```powershell
 # On a fresh clone, create local configuration before using Wrangler directly:
 # Copy-Item wrangler.example.jsonc wrangler.jsonc

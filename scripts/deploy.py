@@ -267,6 +267,31 @@ def activate(token, url, secret):
         raise RuntimeError("Telegram did not register the expected webhook.")
 
 
+def deploy_video_site():
+    """Deploy the independent Free video site without invoking bot setup."""
+    local_uv = ROOT / ".cache" / "uv-cli" / "bin"
+    if (local_uv / "uv.exe").exists():
+        os.environ["PATH"] = str(local_uv) + os.pathsep + os.environ.get("PATH", "")
+    os.environ.setdefault("UV_CACHE_DIR", str(ROOT / ".cache" / "uv"))
+    load_environment()
+    os.environ.setdefault("WRANGLER_SEND_METRICS", "false")
+    os.environ.setdefault("WRANGLER_LOG_PATH", str(ROOT / ".cache" / "wrangler-logs"))
+    video = ROOT / "video-site" / "public" / "video.mp4"
+    if not video.is_file() or not 0 < video.stat().st_size < 25 * 1024 * 1024:
+        raise RuntimeError("Place a nonempty MP4 smaller than 25 MiB at video-site/public/video.mp4.")
+    if not (video.parent / "poster.jpg").is_file():
+        raise RuntimeError("Create video-site/public/poster.jpg before deploying the player.")
+    command = ["node", str(ROOT / "node_modules" / "wrangler" / "bin" / "wrangler.js"),
+               "deploy", "--config", str(ROOT / "video-site" / "wrangler.json"),
+               "--var", f"VIDEO_BYTES:{video.stat().st_size}"]
+    result = subprocess.run(command, cwd=ROOT, env={**os.environ, "CI": "true"},
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace")
+    print(redact_output(result.stdout or ""))
+    if result.returncode:
+        raise RuntimeError("Video deployment failed; bot setup was not invoked.")
+
+
 def main():
     os.chdir(ROOT)
     os.environ.setdefault("UV_CACHE_DIR", str(ROOT / ".cache" / "uv"))
@@ -382,13 +407,18 @@ if __name__ == "__main__":
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     try:
-        main()
+        if sys.argv[1:] == ["--video-site"]:
+            deploy_video_site()
+        elif sys.argv[1:]:
+            raise RuntimeError("Usage: python scripts/deploy.py [--video-site]")
+        else:
+            main()
     except ModuleNotFoundError as error:
         if error.name != "dotenv":
             raise
         # Running with global Python or .venv-workers should work too: relaunch
         # using the project's locked CLI dependencies, without prompting again.
-        sys.exit(subprocess.run(["uv", "run", "--locked", "python", str(Path(__file__).resolve())], cwd=ROOT).returncode)
+        sys.exit(subprocess.run(["uv", "run", "--locked", "python", str(Path(__file__).resolve()), *sys.argv[1:]], cwd=ROOT).returncode)
     except (RuntimeError, OSError, ValueError) as error:
         print(f"Setup stopped: {error}", file=sys.stderr)
         sys.exit(1)
