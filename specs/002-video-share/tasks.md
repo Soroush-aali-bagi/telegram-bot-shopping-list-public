@@ -5,7 +5,7 @@
 - [x] V2: Compress the supplied video, verify size/decoding and compare representative frames.
 - [x] V4: Add a deployment option using the existing environment loader and validate the build.
 - [x] V3: Check the local workerd runtime with actual video assets; cover missing internal Content-Length in a regression test.
-- [ ] V4: Deploy only the video Worker on Free (requires Cloudflare reauthentication).
-- [ ] V1/V3/V4: Verify live page, headers and representative ranges, browser playback, and existing bot health/webhook. Windows browser automation is currently blocked by the tool's URL policy support.
-- [ ] V5: Create and verify a free short URL after publication.
+- [x] V4: Deploy only the video Worker on Free after the owner completed Cloudflare reauthentication.
+- [x] V1/V3/V4: Verify live page, poster, video headers, initial/late/suffix ranges, invalid seeks, and existing bot health/webhook. Browser playback remains unverified because Windows browser automation is blocked by the tool's URL policy support; see verification.md.
+- [x] V5: Create and verify a free short URL after publication; retain the public addresses in the private local deployment receipt.
 - [x] Record operational instructions; keep personal media and generated files out of Git.
