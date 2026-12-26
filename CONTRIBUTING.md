@@ -17,4 +17,4 @@ Open a GitHub issue for bugs and feature ideas. Include the bot command or setup
 
 Keep pull requests focused. Describe the behavior change and the checks you ran. Follow [the project's engineering guidelines](AGENTS.md) for substantial features, database changes, and free-tier constraints.
 
-Report security vulnerabilities through [GitHub private vulnerability reporting](https://github.com/Soroush-aali-bagi/telegram-bot-shopping-list/security/advisories/new) if enabled, or contact the maintainer privately through GitHub.
+Report security vulnerabilities through [GitHub private vulnerability reporting](https://github.com/Soroush-aali-bagi/telegram-bot-shopping-list-public/security/advisories/new) if enabled, or contact the maintainer privately through GitHub.
