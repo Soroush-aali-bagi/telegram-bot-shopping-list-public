@@ -4,6 +4,8 @@ A Python Telegram bot hosted on **Cloudflare Workers Free + D1 Free**. Send item
 
 **Live bot:** [@list_kharid_bot](https://t.me/list_kharid_bot). Open it and press **Start**.
 
+[Use the bot](#use-it) · [Deploy your own instance](#activate-your-bot) · [Run the project locally](#develop-and-test) · [Contribute](CONTRIBUTING.md)
+
 ## Use it
 
 - Send `milk` to add one item.
@@ -58,21 +60,25 @@ Research, design, quota estimates, and acceptance criteria are in [the feedback 
 
 ## Activate your bot
 
-The bot has been deployed and activated. The following steps apply when redeploying or setting up another bot. A Telegram token and Cloudflare account access are required. No paid hosting plan or custom domain is required.
+To run your own instance, install Python 3.12+, Node.js 22+, and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.12.3+. Clone this repository, open a shell in the project directory, and install the pinned dependencies.
+
+```powershell
+npm ci
+uv sync --locked
+```
 
 1. Open [@BotFather](https://t.me/BotFather) in Telegram. Send `/newbot`, choose a display name and an available username ending in `bot`, and copy its token.
-2. Create or sign in to a [free Cloudflare account](https://dash.cloudflare.com/). Stay on Workers Free.
-3. In this project folder, run:
+2. Create or sign in to a [free Cloudflare account](https://dash.cloudflare.com/). Stay on Workers Free. A custom domain is optional.
+3. Copy `.env.example` to `.env`. Set `TELEGRAM_BOT_TOKEN` to your new token, and set `CLOUDFLARE_ACCOUNT_ID` to your account ID or leave it blank for interactive account selection.
+4. Deploy and activate the bot.
 
    ```powershell
    python scripts/deploy.py
    ```
 
-Save `TELEGRAM_BOT_TOKEN=your-botfather-token` in `.env` first (the legacy `telegram_token` key also works). The script loads it with python-dotenv automatically; environment variables take precedence. It opens Cloudflare login only if required, creates or reuses D1, applies migrations, deploys the Python Worker, uploads secrets, checks health, configures Telegram's command menu, and registers the authenticated webhook. It prints your bot's `t.me` link. Open that link and press **Start**. A hidden token prompt is used only when no token is configured.
+The script opens Cloudflare login if required, creates or reuses D1, applies migrations, deploys the Worker, uploads secrets, checks health, and registers the authenticated webhook. It prints your bot's Telegram link. Open it and press **Start**. Environment variables take precedence over `.env` values.
 
-The local development tools have been installed in this workspace. On another machine, install Python 3.12+, Node.js 22+, and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.12.3+, then run `npm ci` and `uv sync --locked` first. Cloudflare's tooling also installs a Python interpreter matching its runtime.
-
-On a fresh clone, copy `.env.example` to `.env` and enter your own values. The deployment script creates local `wrangler.jsonc` from the committed `wrangler.example.jsonc` template, then saves your Worker and database settings there. `.env`, local deployment configuration, databases, caches, and generated dependencies are ignored by Git.
+The script saves your Worker and database settings to local `wrangler.jsonc`, using the example configuration as a template on a fresh clone. Git ignores `.env`, local deployment configuration, databases, caches, and generated dependencies.
 
 For automated deployment, supply `TELEGRAM_BOT_TOKEN`, `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` as environment secrets, then run the same script. The Cloudflare token needs Workers Scripts Edit, D1 Edit, and account read access for Wrangler. Interactive OAuth login avoids manually creating an API token. Multiple Cloudflare accounts require selecting one via `CLOUDFLARE_ACCOUNT_ID`.
 
@@ -94,7 +100,7 @@ uv run pywrangler d1 migrations apply DB --local
 uv run pywrangler dev
 ```
 
-On this workspace's older global uv installation, use the project-local tool:
+If your workspace already has a newer uv installed under `.cache/uv-cli`, you can select it for this PowerShell session and keep the download caches in the project.
 
 ```powershell
 $env:PATH = "$PWD\.cache\uv-cli\bin;$env:PATH"

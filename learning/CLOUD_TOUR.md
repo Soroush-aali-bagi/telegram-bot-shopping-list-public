@@ -1,27 +1,23 @@
 # Tour of the deployed Cloudflare resources
 
-Checked October 13, 2026. This lesson inspects the existing deployment; it does not redeploy or change data.
+Use this lesson to inspect your own deployment from the Cloudflare dashboard.
 
 ## The two cloud resources
 
-| Resource | Name | Responsibility |
-| --- | --- | --- |
-| Worker | telegram-shopping-list | Executes the Python request handler and calls Telegram |
-| D1 database | telegram-shopping-list | Stores shopping items and delivery receipts |
+| Resource | Responsibility |
+| --- | --- |
+| Worker | Executes the Python request handler and calls Telegram |
+| D1 database | Stores lists, shopping items, feedback, and delivery receipts |
 
 The resources share a name but are separate services. The Worker can be redeployed without replacing the database.
 
-Worker endpoint: https://telegram-shopping-list.example.workers.dev/webhook
-
-Database UUID: 00000000-0000-0000-0000-000000000000
-
-Live metadata showed a 49,152-byte (48 KiB) database, primary region WNAM, and three application/migration tables: items, delivered_updates, d1_migrations.
+Find the Worker hostname under **Domains & Routes** and append `/webhook` for the Telegram webhook endpoint. The D1 database ID appears on the database's overview page.
 
 ## Find them in the dashboard
 
-Sign in at https://dash.cloudflare.com using the account you used to deploy the bot.
+Sign in to the [Cloudflare dashboard](https://dash.cloudflare.com) with the account you used to deploy the bot.
 
-1. Open Workers & Pages and select telegram-shopping-list.
+1. Open Workers & Pages and select the Worker named in your local `wrangler.jsonc`.
 2. Inspect the Bindings tab: DB points to the D1 database above.
 3. Inspect Settings for Domains & Routes, Variables and Secrets, and scheduled triggers. The Worker has TELEGRAM_BOT_TOKEN and WEBHOOK_SECRET secret bindings and an ALLOWED_USER_IDS plain-text binding.
 4. Open the D1 SQL database page, select the same resource name, and open Console. A read-only query you can run is:
