@@ -1,5 +1,7 @@
 # Verification
 
+The hosted video has since been removed at the owner's explicit request. Wrangler confirmed deletion of the independent `v` Worker, and a follow-up Cloudflare API request confirmed that it no longer exists (10007). The player page, MP4, poster, and short link followed to its destination each returned HTTP 404. The shopping bot's health endpoint still returned 200 with `ok: true`, and its webhook configuration matched the saved baseline. Removal status and timestamp are recorded in the ignored local deployment receipt. No local media was deleted; provider recovery copies and previously downloaded copies have separate lifecycles.
+
 Local preparation, publication, and short-link creation completed 2026-11-22 after the owner completed Cloudflare reauthentication. Public addresses and the deployed version identifier are retained in the ignored local receipt `.cache/video-share/deployment.json`.
 
 - Source: 62,559,504 bytes, approximately 91 seconds, 1280 × 960, 30 fps, H.264/AAC.
@@ -16,4 +18,4 @@ Local preparation, publication, and short-link creation completed 2026-11-22 aft
 - The is.gd short URL was created through the documented free API without optional detailed statistics, then followed successfully to the deployed player with video markup. Both direct and short addresses are in the ignored deployment receipt; personal media and links were not committed.
 - Browser verification was attempted but the computer-use tool stopped because URL policy enforcement is unsupported for the available Windows browser. No browser playback success is claimed.
 
-Future updates use `python scripts/deploy.py --video-site`. Preserve the short URL's destination, verify the player and media after replacement, and retain the original privately. Browser/device playback remains the verification limitation described above.
+Republishing requires a new owner request; use `python scripts/deploy.py --video-site` only after that authorization. Verify the player and media after publication and retain the original privately. Browser/device playback remains the historical verification limitation described above.

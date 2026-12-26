@@ -1,5 +1,7 @@
 # Free video player
 
+The owner requested removal after sharing. The `v` Worker has been deleted from Cloudflare. The player, MP4, poster, and short-link destination were verified to return HTTP 404; the shopping bot remains healthy. Source and private local media are retained locally. Deploy again only if the owner requests publication.
+
 A separate Cloudflare Workers Free deployment serves one public video. The root page contains only a native video player. It uses the existing account, preserves the account subdomain and bot configuration, and does not need R2, a purchased domain, a paid plan, a database, or an upload service.
 
 The personal MP4 and poster are deliberately ignored by Git. Put the prepared H.264/AAC MP4 at `video-site/public/video.mp4` and a representative JPEG at `video-site/public/poster.jpg`. The deployment refuses a missing, empty, or oversized video. Keep the MP4 below 25 MiB; encode it with fast start so metadata is available before the download completes. Preserve the original privately.
