@@ -135,3 +135,7 @@ See [verification results](docs/VERIFICATION.md) for the checks performed and th
 Multiple named lists and sharing are implemented: [requirements and decisions](specs/001-multiple-shopping-lists/spec.md), [technical plan and research](specs/001-multiple-shopping-lists/plan.md), [traceable implementation checklist](specs/001-multiple-shopping-lists/tasks.md), and [verification evidence](specs/001-multiple-shopping-lists/verification.md). Future work follows spec-driven development: update the specification first, then tests and implementation when authorized.
 
 The `0004` cutover uses maintenance mode to defer webhook processing and scheduled mutations while the new schema is installed. Deployment verifies a private export by restoring it locally, checks item totals/identifiers/timestamps and ownership, then resumes the bot. Private recovery exports under `.cache/backups` are pruned after seven days on subsequent deployments; local files do not have a deletion timer when this computer is off. After shared writes begin, recover with a forward fix or maintenance mode; old per-chat code is not a safe rollback.
+
+## License
+
+The project is available under the [MIT License](LICENSE).
